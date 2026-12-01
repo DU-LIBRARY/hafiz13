@@ -277,6 +277,7 @@
     for (let k = i - 2; k <= i + 2; k++) renderSlot(k);
     // In a right-to-left scroller, scrollLeft runs from 0 down to negative values.
     const anim = smooth && Math.abs(i - currentSlot) <= 2;
+    userScroll = false; bookW = book.clientWidth;
     book.scrollTo({ left: -i * book.clientWidth, behavior: anim ? "smooth" : "instant" });
     // An instant jump made while a swipe is still sliding: set it again next frame so the old slide can't carry on.
     if (!anim) requestAnimationFrame(() => book.scrollTo({ left: -i * book.clientWidth, behavior: "instant" }));
@@ -294,32 +295,42 @@
   }
 
   let scrollRaf = 0, settleT = 0, touching = false;
+  // Only the reader's own swipe (finger, trackpad, wheel) may change the page from a scroll.
+  // Anything else that moves the book (launch, rotation, the app coming back from the background,
+  // scroll snapping after a size change) must not, or the place they left off would be overwritten.
+  let userScroll = false, bookW = 0;
+  const swipeOwnsScroll = () => userScroll && book.clientWidth === bookW && bookW > 0;
   /** Once scrolling stops, make sure the book rests exactly on a page, never between two. */
   function settle() {
     if (touching) return;
-    const i = Math.round(Math.abs(book.scrollLeft) / book.clientWidth);
+    const i = swipeOwnsScroll() ? Math.round(Math.abs(book.scrollLeft) / book.clientWidth) : currentSlot;
     const target = -i * book.clientWidth;
     if (Math.abs(book.scrollLeft - target) > 1) book.scrollTo({ left: target, behavior: "instant" });
   }
   book.addEventListener("scroll", () => {
     cancelAnimationFrame(scrollRaf);
     scrollRaf = requestAnimationFrame(() => {
+      if (!swipeOwnsScroll()) return;
       const i = Math.round(Math.abs(book.scrollLeft) / book.clientWidth);
       if (i !== currentSlot && i >= 0 && i < slotCount) setSlot(i);
     });
     clearTimeout(settleT);
     settleT = setTimeout(settle, 180);
   }, { passive: true });
-  book.addEventListener("touchstart", () => { touching = true; }, { passive: true });
+  book.addEventListener("touchstart", () => { touching = true; userScroll = true; }, { passive: true });
+  book.addEventListener("wheel", () => { userScroll = true; }, { passive: true });
+  book.addEventListener("pointerdown", () => { userScroll = true; }, { passive: true });
   book.addEventListener("touchend", () => { touching = false; clearTimeout(settleT); settleT = setTimeout(settle, 180); }, { passive: true });
   book.addEventListener("touchcancel", () => { touching = false; }, { passive: true });
 
   let resizeT = 0;
   addEventListener("resize", () => {
+    userScroll = false;   // the size changed: keep the current page whatever the scroller does meanwhile
     clearTimeout(resizeT);
     resizeT = setTimeout(() => {
       if (wantSpread() !== spread) buildSlots();
       layoutBook();
+      bookW = book.clientWidth;
       book.scrollTo({ left: -currentSlot * book.clientWidth, behavior: "instant" });
     }, 120);
   });
