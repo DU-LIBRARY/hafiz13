@@ -32,6 +32,9 @@
     <button id="btn-find" class="icon" aria-label="Search verses">
       <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21"/></svg>
     </button>
+    <button id="btn-listen" class="icon" aria-label="Listen to my recitation">
+      <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+    </button>
     <button id="btn-ink" class="icon" aria-label="Write with Apple Pencil">
       <svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.6L15.6 5a2 2 0 0 1 2.8 0l.6.6a2 2 0 0 1 0 2.8L8.6 18.8z"/><path d="M13.5 7l3.5 3.5"/></svg>
     </button>
@@ -69,6 +72,14 @@
     </button>
     <button id="ink-done" class="text">Done</button>
   </div>
+
+  <div id="listenbar" class="listenbar" hidden>
+    <span class="dot" aria-hidden="true"></span>
+    <span id="listen-text" role="status"></span>
+    <button id="listen-go" class="text" hidden>Go there</button>
+    <button id="listen-stop" class="text">Stop</button>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
 
   <div id="install-banner" class="install-banner" role="region" aria-label="Install" hidden>
     <span id="install-text"></span>
@@ -111,6 +122,24 @@
     </div>
   </dialog>
 
+  <dialog id="listen-intro">
+    <div class="sheet small">
+      <div class="sheet-head">
+        <span></span><strong>Listen to my recitation</strong><button class="text" data-close>Cancel</button>
+      </div>
+      <div class="intro">
+        <p>Recite from anywhere and the app follows you word by word. A word you get wrong, miss or skip is marked on the page; tap a marked word to see why.</p>
+        <ul>
+          <li>It listens on this device. Your voice is never sent anywhere.</li>
+          <li>The first time, it downloads the listening model from tilawa.dev: about 35 MB on a phone or tablet, 80 MB on a computer. After that it works offline.</li>
+          <li>For Ḥafṣ at a steady pace. Very fast recitation and children's voices are not supported yet.</li>
+          <li>It can miss a mistake and it can be wrong. It helps you practise; it does not replace your teacher.</li>
+        </ul>
+        <button id="listen-start" class="install-go">Start listening</button>
+      </div>
+    </div>
+  </dialog>
+
   <dialog id="settings">
     <div class="sheet small">
       <div class="sheet-head">
@@ -139,6 +168,10 @@
         <input type="checkbox" id="opt-ink">
       </label>
       <label class="toggle">
+        <span>Check pronunciation while listening<small>Also marks vowels, shaddah, madd and heavy or light letters. Experimental: expect some wrong marks.</small></span>
+        <input type="checkbox" id="opt-pron">
+      </label>
+      <label class="toggle">
         <span>Tap edges to turn pages<small>Left edge forward, right edge back; tap the middle for the menu</small></span>
         <input type="checkbox" id="opt-edgetap">
       </label>
@@ -150,7 +183,7 @@
         <span>Install on this device<small id="install-how"></small></span>
         <button id="install-btn" class="install-go" hidden>Install</button>
       </div>
-      <p class="credit">13 lines · Taj Company · 847 pages<br>Text and layout: Quranic Universal Library (Tarteel). IndoPak Nastaleeq font by QuranWBW.</p>
+      <p class="credit">13 lines · Taj Company · 847 pages<br>Text and layout: Quranic Universal Library (Tarteel). IndoPak Nastaleeq font by QuranWBW. Listening: Tilawa (tilawa.dev).</p>
     </div>
   </dialog>
 

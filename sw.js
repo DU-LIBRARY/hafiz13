@@ -1,5 +1,9 @@
 // Offline support: everything the reader needs is cached on first visit.
-const CACHE = "hafiz13-v21";
+const CACHE = "hafiz13-v22";
+// The listening engine's WebAssembly runtime, loaded from tilawa.dev the first time someone listens.
+// Its files never change at a given address, so they are kept across app updates.
+const RUNTIME = "tilawa-runtime";
+const isRuntime = (url) => url.hostname === "tilawa.dev" && url.pathname.includes("/runtime/");
 const ASSETS = [
   "./", "index.html", "app.css", "app.js", "mushaf.json", "manifest.webmanifest",
   "fonts/indopak.woff2", "fonts/surah-names.woff",
@@ -17,7 +21,8 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Only this app's own older caches go. The listening model (kept by the engine) and its runtime stay.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("hafiz13-") && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -38,7 +43,16 @@ function fetchAndStore(req) {
 // arrive on the next open; everything else (mushaf data, fonts, icons) is cache-first.
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
-  const path = new URL(e.request.url).pathname;
+  const url = new URL(e.request.url), path = url.pathname;
+  if (url.origin !== location.origin) {
+    // Other sites are left to the browser, except the listening runtime, kept so listening works offline.
+    if (!isRuntime(url)) return;
+    e.respondWith(caches.open(RUNTIME).then((c) => c.match(e.request.url).then((hit) => hit || fetch(e.request).then((res) => {
+      if (res.ok) c.put(e.request.url, res.clone());
+      return res;
+    }))));
+    return;
+  }
   const isShell = e.request.mode === "navigate" || /\.(js|css|html|webmanifest)$/.test(path) || path.endsWith("/");
   e.respondWith(
     isShell
