@@ -490,13 +490,17 @@
       .replace(/[^\u0621-\u064A]/g, "")
       .replace(/ا/g, "");
   }
+  // Two words are stored as a single private-use glyph of the IndoPak font. The page draws the glyph;
+  // search spells the word out, so it can be matched and the result line (a plain font) shows it.
+  const GLYPH_WORDS = { "\uF658": "وَلْیَتَلَطَّفْ", "\uF666": "ثُلُثَیِ" };   // 18:19, 73:20
+  const spellGlyphs = (w) => w.replace(new RegExp(WORD_GLYPH.source, "g"), (c) => GLYPH_WORDS[c]);
   let keysReady = false;
   function verseKeys() {
     if (keysReady) return;
-    for (const v of verses) v.key = arabicKey(v.words.join(""));
+    for (const v of verses) v.key = arabicKey(v.words.map(spellGlyphs).join(""));
     keysReady = true;
   }
-  const verseText = (v) => v.words.filter((w) => !MARK_ONLY.test(w)).join(" ");
+  const verseText = (v) => v.words.map(spellGlyphs).filter((w) => !MARK_ONLY.test(w)).join(" ");
   const MAX_RESULTS = 60;
 
   /** Verses for a query: "2:255", "2 255", "Baqarah 255", "Yasin" (the whole surah) or Arabic words. */
