@@ -24,6 +24,7 @@
     edgeTap: store.get("edgeTap", true),
     fill: store.get("fill", false),
     bookmarks: store.get("bookmarks", []),   // [{p, t}]
+    listenPron: store.get("listenPron", false),
   };
 
   let M = null;                 // { pages, surahs: [en, ar, tr, verses, startPage], juz: [startPage] }
@@ -49,21 +50,37 @@
   // An ayah ends on a token made only of marks that carries the end-of-ayah sign (as in tools/build_marks.py).
   const isAyahEnd = (w) => MARK_ONLY.test(w) && (w.includes("\u06DF") || [...w].some((c) => c.charCodeAt(0) >= 0xF500 && c.charCodeAt(0) <= 0xF61D));
   const lineWords = (line) => (Array.isArray(line) && typeof line[0] !== "number" ? line : line && line.w ? line.w : null);
-  let verses = [];              // [{ s, a, p, l, words }] in mushaf order
-  let pageStart = [];           // [surah, ayahs finished] at the top of each page
+  let verses = [];              // [{ s, a, p, l, words, i, wp }] in mushaf order; wp = the page of each word
+  let pageStart = [];           // [surah, ayahs finished, words of the next ayah already read] at the top of each page
   const verseIndex = new Map(); // "s:a" -> verse
+  // Words are numbered within their ayah ("s:a:w", from 1) the way the listening engine counts them.
+  // Two words are drawn as single glyphs of the font: وَلْيَتَلَطَّفْ (18:19) and ثُلُثَىِ (73:20).
+  const WORD_GLYPH = /[\uF658\uF666]/;
+  // One token that the engine counts as two words: "اِلْ یَاسِیْنَ" (37:130).
+  const TWO_WORDS = "\u0627\u0650\u0644\u0652 \u06CC\u064E\u0627\u0633\u0650\u06CC\u0652\u0646\u064E";
+  /** How many words of the ayah a token holds: 0 for a waqf or ayah sign, otherwise 1 (or 2, above). */
+  function wordsIn(w) {
+    if (MARK_ONLY.test(w)) return WORD_GLYPH.test(w) ? 1 : 0;
+    return w === TWO_WORDS ? 2 : 1;
+  }
+  const wordAlias = new Map();  // second word of a two-word token -> the token's key
 
   function indexAyahs() {
     let s = 0, a = 0, cur = null;
     M.pages.forEach((pg, pi) => {
-      pageStart[pi] = [s, a];
+      pageStart[pi] = [s, a, cur ? cur.wp.length : 0];
       pg.forEach((line, li) => {
         if (Array.isArray(line) && typeof line[0] === "number") { s = line[0]; a = 0; cur = null; return; }
         const ws = lineWords(line);
         if (!ws) return;
         for (const w of ws) {
-          if (!cur) { cur = { s, a: a + 1, p: pi + 1, l: li, words: [] }; verses.push(cur); verseIndex.set(s + ":" + cur.a, cur); }
+          if (!cur) { cur = { s, a: a + 1, p: pi + 1, l: li, words: [], i: verses.length, wp: [] }; verses.push(cur); verseIndex.set(s + ":" + cur.a, cur); }
           cur.words.push(w);
+          const n = wordsIn(w), first = cur.wp.length + 1;
+          for (let k = 0; k < n; k++) {
+            cur.wp.push(pi + 1);
+            if (k) wordAlias.set(`${s}:${cur.a}:${first + k}`, `${s}:${cur.a}:${first}`);
+          }
           if (isAyahEnd(w)) { a++; cur = null; }
         }
       });
@@ -100,7 +117,7 @@
     const lines = el("div", "lines");
     lines.lang = "ar";
     const data = M.pages[p - 1];
-    let [as, aa] = pageStart[p - 1];
+    let [as, aa, aw] = pageStart[p - 1];
     let used = LINES;
     while (used > 0 && data[used - 1] === 0) used--;
     if (p <= 2) page.style.setProperty("--used", used);
@@ -116,7 +133,7 @@
       } else if (Array.isArray(line) && typeof line[0] === "number") {
         const band = el("div", "surah-band");
         band.append(el("span", "", "surah" + String(line[0]).padStart(3, "0") + " surah-icon"));
-        as = line[0]; aa = 0;
+        as = line[0]; aa = 0; aw = 0;
         row.append(band);
         row.classList.add("header");
       } else {
@@ -125,9 +142,10 @@
         row.classList.add(centered ? "center" : "justify");
         const inner = el("div", "in");
         for (const w of words) {
-          const e = wordEl(w), end = isAyahEnd(w);
+          const e = wordEl(w), end = isAyahEnd(w), n = wordsIn(w);
           if (highlight && highlight.s === as && highlight.a === aa + 1) e.classList.add("hl");
-          if (end) aa++;
+          if (n) { e.dataset.k = `${as}:${aa + 1}:${aw + 1}`; aw += n; paintWord(e); }
+          if (end) { aa++; aw = 0; }
           inner.append(e);
         }
         row.append(inner);
@@ -370,6 +388,9 @@
     // The pencil tools sit just above the bottom bar when both show.
     inkbar.style.bottom = chromeOn && palOpen ? Math.ceil(b + 4) + "px" : "";
     if (palOpen) b = Math.max(b, innerHeight - inkbar.getBoundingClientRect().top + 4);
+    // The listening bar sits above whatever else is at the bottom.
+    listenbar.style.bottom = b ? Math.ceil(b + 4) + "px" : "";
+    if (!listenbar.hidden) b = Math.max(b, innerHeight - listenbar.getBoundingClientRect().top + 4);
     book.style.top = t ? Math.ceil(t) + "px" : "";
     book.style.bottom = b ? Math.ceil(b) + "px" : "";
     refitAll();
@@ -378,6 +399,8 @@
   const EDGE = 0.25;
   book.addEventListener("click", (e) => {
     if (performance.now() < ignoreClickUntil) return;   // the end of a pencil stroke, not a tap
+    const flagged = e.target.closest && e.target.closest(".w.flag");
+    if (flagged) { explainMark(flagged); return; }
     if (state.edgeTap) {
       const x = e.clientX / innerWidth;
       if (x < EDGE) { nextPage(); return; }
@@ -394,6 +417,7 @@
     $("#btn-bookmark").classList.toggle("on", state.bookmarks.some((b) => b.p === p));
     if (document.activeElement !== scrub) scrub.value = p;
     $("#scrub-label").textContent = "Page " + p;
+    if (!listenbar.hidden) updateListenBar();
   }
   scrub.addEventListener("input", () => { $("#scrub-label").textContent = "Go to page " + scrub.value; });
   scrub.addEventListener("change", () => { goTo(+scrub.value, false); scrub.blur(); });
@@ -411,7 +435,7 @@
   // ---------- dialogs ----------
   const contents = $("#contents"), settings = $("#settings"), find = $("#find");
   document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
-  [contents, settings, find].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+  [contents, settings, find, $("#listen-intro")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
 
   let tab = "surah";
   $("#btn-contents").addEventListener("click", () => { $("#search").value = ""; renderList(); contents.showModal(); scrollToCurrent(); });
@@ -423,6 +447,7 @@
     $("#opt-edgetap").checked = state.edgeTap;
     $("#opt-fill").checked = state.fill;
     $("#opt-ink").checked = inkState.show;
+    $("#opt-pron").checked = state.listenPron;
     settings.showModal();
   });
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -468,7 +493,7 @@
   // Two words are stored as a single private-use glyph of the IndoPak font. The page draws the glyph;
   // search spells the word out, so it can be matched and the result line (a plain font) shows it.
   const GLYPH_WORDS = { "\uF658": "وَلْیَتَلَطَّفْ", "\uF666": "ثُلُثَیِ" };   // 18:19, 73:20
-  const spellGlyphs = (w) => w.replace(/[\uF658\uF666]/g, (c) => GLYPH_WORDS[c]);
+  const spellGlyphs = (w) => w.replace(new RegExp(WORD_GLYPH.source, "g"), (c) => GLYPH_WORDS[c]);
   let keysReady = false;
   function verseKeys() {
     if (keysReady) return;
@@ -624,6 +649,7 @@
     if (e.target.id === "opt-margins") { state.margins = e.target.checked; store.set("margins", state.margins); rerenderAll(); }
     if (e.target.id === "opt-fill") { state.fill = e.target.checked; store.set("fill", state.fill); refitAll(); }
     if (e.target.id === "opt-ink") { inkState.show = e.target.checked; store.set("inkShow", inkState.show); document.body.classList.toggle("ink-hidden", !inkState.show); }
+    if (e.target.id === "opt-pron") { state.listenPron = e.target.checked; store.set("listenPron", state.listenPron); }
     if (e.target.id === "opt-edgetap") { state.edgeTap = e.target.checked; store.set("edgeTap", state.edgeTap); }
     if (e.target.id === "opt-spread") { state.spreadPref = e.target.checked; store.set("spread", state.spreadPref); buildSlots(); }
   });
@@ -929,6 +955,319 @@
     for (const p of pages) { remember(p); inks.set(p, []); saveInk(p); redrawPage(p); }
   });
   updatePalette();
+
+  // ---------- listen: follow a recitation word by word and mark mistakes ----------
+  // The listening engine is Tilawa (MIT, tilawa.dev). It runs on the device: the first use downloads
+  // its model, which is then kept, and the voice is never sent anywhere. The app follows whatever is
+  // recited, anywhere in the Quran, and marks a word that was wrong, missed or skipped.
+  const listenbar = $("#listenbar"), toastEl = $("#toast");
+  const listen = {
+    on: false, busy: false,
+    tilawa: null,          // the loaded engine, kept for the next recitation
+    session: null, mic: null, prepared: null, wake: null,
+    now: null,             // key of the word being recited
+    said: new Set(),       // words the engine has followed the reciter through in this recitation
+    runStart: "", runEnd: "",   // the unbroken run of words being followed now
+    marks: new Map(),      // word key -> { cls, label, id }
+    ids: new Map(),        // mistake id -> its word keys
+    far: null,             // a place heard away from the open page: { p, s, a }
+    status: "",
+  };
+  const LETTERS = {
+    h_ha: "ه / ح", ain_hamza: "ع / ء", sad_sin: "ص / س", dad_dal: "ض / د", ta_ta: "ط / ت", qaf_kaf: "ق / ك",
+    dhal_zay: "ذ / ز", tha_sin: "ث / س", zha_dhal: "ظ / ذ", kha_ha: "خ / ح", shin_sin: "ش / س",
+  };
+  const MISTAKES = {
+    wrong_word: ["err", "Wrong word"], added_word: ["err", "An extra word was said here"],
+    omitted_word: ["miss", "Missed word"], skipped_passage: ["miss", "Skipped"],
+    short_vowel: ["pron", "Vowel (ḥarakah)"], long_vowel: ["pron", "Long vowel"], vowel_length: ["pron", "Vowel length"],
+    missing_shadda: ["pron", "Shaddah missed"], madd_natural: ["pron", "Madd held too short"],
+    tafkheem: ["pron", "Heavy / light letter"], ghunna: ["pron", "Ghunnah"], qalqalah: ["pron", "Qalqalah"],
+  };
+  function mistakeKind(c) {
+    if (MISTAKES[c]) return MISTAKES[c];
+    if (c.startsWith("consonant_")) return ["pron", "Letter: " + (LETTERS[c.slice(10)] || "makhraj")];
+    return ["pron", "Pronunciation"];
+  }
+
+  const keyOf = (w) => { const k = `${w.surah}:${w.ayah}:${w.word}`; return wordAlias.get(k) || k; };
+  const wordEls = (k) => book.querySelectorAll(`.w[data-k="${k}"]`);
+  /** Show a word's marks (called for every word as its page is drawn, and whenever a mark changes). */
+  function paintWord(e) {
+    const k = e.dataset.k, m = listen.marks.get(k);
+    e.classList.remove("flag", "err", "miss", "pron");
+    if (m) e.classList.add("flag", m.cls);
+    e.classList.toggle("now", listen.now === k);
+  }
+  const repaint = (k) => wordEls(k).forEach(paintWord);
+  /** The word after a key, in mushaf order (null after the last word of the Quran). */
+  function nextKey(k) {
+    const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a);
+    if (!v) return null;
+    for (let n = w + 1; n <= v.wp.length; n++) if (!wordAlias.has(`${s}:${a}:${n}`)) return `${s}:${a}:${n}`;
+    const nv = verses[v.i + 1];
+    return nv ? `${nv.s}:${nv.a}:1` : null;
+  }
+  function pageOfKey(k) {
+    const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a);
+    return v ? v.wp[w - 1] || v.p : 0;
+  }
+
+  let toastT = 0;
+  function toast(text, ms = 3200) {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastT);
+    toastT = setTimeout(() => { toastEl.hidden = true; }, ms);
+  }
+  function explainMark(e) {
+    const m = listen.marks.get(e.dataset.k);
+    if (m) toast(m.label);
+  }
+
+  function setNow(k) {
+    if (listen.now === k) return;
+    const old = listen.now;
+    listen.now = k;
+    if (old) repaint(old);
+    if (k) repaint(k);
+  }
+  function addMark(id, keys, cls, label) {
+    dropMark(id);
+    listen.ids.set(id, keys);
+    for (const k of keys) { listen.marks.set(k, { cls, label, id }); repaint(k); }
+  }
+  function dropMark(id) {
+    const keys = listen.ids.get(id);
+    if (!keys) return;
+    listen.ids.delete(id);
+    for (const k of keys) if ((listen.marks.get(k) || {}).id === id) { listen.marks.delete(k); repaint(k); }
+  }
+  function clearMarks() {
+    const keys = [...listen.marks.keys()];
+    listen.marks.clear(); listen.ids.clear();
+    keys.forEach(repaint);
+  }
+  /** Record the words followed so far: the engine reports the unbroken run it has heard, up to the current word. */
+  function noteSaid(span, k) {
+    listen.said.add(k);
+    if (!span) return;
+    const start = keyOf(span.start), end = keyOf(span.end);
+    // Same run as before: only the new words at its end. A new run (after a jump or a skip): all of it.
+    let from = start === listen.runStart && listen.runEnd ? listen.runEnd : start;
+    listen.runStart = start; listen.runEnd = end;
+    for (let n = 0; from && n < 3000; from = nextKey(from), n++) {
+      listen.said.add(from);
+      if (from === end) break;
+    }
+  }
+  /** A skipped passage is reported by its first word: it runs on to the next word that was heard. */
+  function skippedRun(first) {
+    const run = [first];
+    for (let k = nextKey(first), n = 0; k && n < 600; k = nextKey(k), n++) {
+      if (listen.said.has(k)) return run;
+      run.push(k);
+    }
+    return [first];   // nothing was heard after it yet: mark only where it starts
+  }
+
+  /** Keep the page being recited on screen. A place far from the open page is offered, not jumped to. */
+  function follow(k) {
+    const p = pageOfKey(k);
+    if (!p || pagesOfSlot(currentSlot).includes(p)) { listen.far = null; return; }
+    if (Math.abs(slotOfPage(p) - currentSlot) <= 1) { listen.far = null; goTo(p); return; }
+    const [s, a] = k.split(":").map(Number);
+    listen.far = { p, s, a };
+  }
+
+  function onListenEvent(e) {
+    if (e.type === "position") {
+      if (!listen.on) return;   // the last events of a take that was just stopped
+      const o = e.observed && e.observed[0];
+      if (e.state === "locked" && o) {
+        const k = keyOf(o.word);
+        noteSaid(o.span, k);
+        setNow(k);
+        follow(k);
+        listen.status = "follow";
+      } else if (e.state === "lost") listen.status = "lost";
+      else if (listen.status !== "follow") listen.status = "hear";
+    } else if (e.type === "checker") {
+      if (e.state === "resolved" || e.state === "uncertain") dropMark(e.id);
+      else if (e.state === "confirmed" || e.due) {
+        const [cls, label] = mistakeKind(e.errorClass), first = keyOf(e.location);
+        // A pronunciation mark only counts on a word the reciter was actually followed through. When a
+        // reciter moves to another place, the engine can briefly try the new words against the wrong ayah.
+        if (cls === "pron" && !listen.said.has(first)) return;
+        addMark(e.id, e.errorClass === "skipped_passage" ? skippedRun(first) : [first], cls, label);
+      }
+    } else return;
+    updateListenBar();
+  }
+
+  function updateListenBar() {
+    const n = listen.ids.size, active = listen.on || listen.busy;
+    const show = active || n > 0;
+    if (listenbar.hidden === show) { listenbar.hidden = !show; layoutBook(); }
+    listenbar.classList.toggle("live", listen.on);
+    document.body.classList.toggle("listening", listen.on);
+    $("#btn-listen").classList.toggle("on", active);
+    const marked = n ? ` · ${n} marked` : "";
+    let text = "";
+    if (listen.busy) text = listen.status;
+    else if (!listen.on) text = `${n} marked · tap a word to see why`;
+    else if (listen.far) text = `Heard ${M.surahs[listen.far.s - 1][0]} ${listen.far.s}:${listen.far.a}`;
+    else if (listen.status === "follow") text = "Following" + marked;
+    else if (listen.status === "lost") text = "Lost your place — keep reciting" + marked;
+    else if (listen.status === "hear") text = "Finding your place…" + marked;
+    else text = "Listening — start reciting";
+    $("#listen-text").textContent = text;
+    // While listening, "Go there" opens the place that was heard; afterwards, "Show" opens the first marked word.
+    const review = !active && n ? firstMarkPage() : 0;
+    const go = $("#listen-go");
+    go.textContent = review ? "Show" : "Go there";
+    go.hidden = !((listen.on && listen.far) || (review && !pagesOfSlot(currentSlot).includes(review)));
+    $("#listen-stop").textContent = active ? "Stop" : "Clear";
+  }
+  /** The page of the earliest marked word, in mushaf order. */
+  function firstMarkPage() {
+    let best = null, at = Infinity;
+    for (const k of listen.marks.keys()) {
+      const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a);
+      const pos = v ? v.i * 1000 + w : Infinity;
+      if (pos < at) { at = pos; best = k; }
+    }
+    return best ? pageOfKey(best) : 0;
+  }
+
+  function micWords(err) {
+    const r = err && err.reason, n = err && err.name;
+    if (r === "denied" || n === "NotAllowedError") return "The microphone is blocked. Allow it for this site in your browser settings, then try again.";
+    if (r === "insecure-context") return "The microphone only works on a secure (https) page.";
+    if (r === "unavailable" || n === "NotFoundError") return "No microphone was found.";
+    if (n === "TilawaLoadError" || n === "ModelIntegrityError") return "Could not download the listening model. Check your connection and try again.";
+    if (n === "ModelBudgetError") return "This device does not have enough memory for the listening model.";
+    return "Listening could not start on this device.";
+  }
+
+  function loadTilawa() {
+    if (listen.tilawa) return Promise.resolve(listen.tilawa);
+    return import("./vendor/tilawa.js").then((mod) => mod.createTilawa({
+      telemetry: false,     // no usage counts are sent: nothing leaves the device
+      onProgress: (p) => {
+        if (!listen.busy) return;
+        if (p.stage === "warmup") listen.status = "Getting ready…";
+        else if (!p.fromCache && p.total) listen.status = `Downloading the listening model… ${Math.round(p.fraction * 100)}%`;
+        updateListenBar();
+      },
+    })).then((t) => (listen.tilawa = t));
+  }
+
+  /** Called straight from a tap: iOS only starts audio that was opened during the tap itself. */
+  function startListen() {
+    if (listen.on || listen.busy) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !AC || !window.AudioWorkletNode) {
+      toast(window.isSecureContext === false ? micWords({ reason: "insecure-context" }) : "This browser can't listen. Try the latest Safari or Chrome.", 5000);
+      return;
+    }
+    const context = new AC();
+    context.resume().catch(() => {});
+    const stream = navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    stream.catch(() => {});
+    let released = false;
+    const prepared = {
+      context, stream,
+      release() {
+        if (released) return;
+        released = true;
+        stream.then((s) => s.getTracks().forEach((t) => t.stop()), () => {});
+        context.close().catch(() => {});
+      },
+    };
+    listen.prepared = prepared;
+    listen.busy = true;
+    listen.status = "Getting ready…";
+    listen.far = null;
+    listen.said.clear(); listen.runStart = listen.runEnd = "";
+    clearMarks();
+    setNow(null);
+    showChrome(false);
+    updateListenBar();
+    let session = null;
+    // Ask for the microphone first, so a refusal is known before a large download starts.
+    stream.then(loadTilawa).then((tilawa) => {
+      if (listen.prepared !== prepared) throw { cancelled: true };   // stopped while loading
+      session = tilawa.startFreeRecitation({ pronunciation: state.listenPron });
+      session.subscribe(onListenEvent);
+      return tilawa.listen(session, { prepared, onError: (err) => { if (!err || err.name !== "SessionEndedError") stopListen(micWords(err)); } });
+    }).then((mic) => {
+      if (listen.prepared !== prepared) { mic.stop().catch(() => {}); return; }
+      listen.session = session; listen.mic = mic;
+      listen.busy = false; listen.on = true; listen.status = "";
+      store.set("listenUsed", true);
+      keepAwake(true);
+      updateListenBar();
+    }).catch((err) => {
+      prepared.release();
+      if (session) session.dispose();
+      if (listen.prepared !== prepared) return;
+      listen.prepared = null; listen.busy = false;
+      updateListenBar();
+      if (!err || !err.cancelled) { console.error(err); toast(micWords(err), 6000); }
+    });
+  }
+
+  /** Stop listening. The marks stay on the page for review until they are cleared or a new recitation starts. */
+  function stopListen(message) {
+    if (!listen.on && !listen.busy) return;
+    const { mic, session, prepared } = listen;
+    listen.on = listen.busy = false;
+    listen.mic = listen.session = listen.prepared = null;
+    listen.far = null; listen.status = "";
+    keepAwake(false);
+    setNow(null);
+    updateListenBar();
+    if (message) toast(message, 6000);
+    if (!mic) { if (prepared) prepared.release(); return; }
+    // Ending the take settles every mistake still being weighed; those events arrive before this resolves.
+    mic.stop().catch(() => {}).then(() => { if (session) session.dispose(); updateListenBar(); });
+  }
+
+  // Keep the screen on while listening: a mushaf on a stand is not being touched.
+  function keepAwake(on) {
+    if (!on) { if (listen.wake) listen.wake.release().catch(() => {}); listen.wake = null; return; }
+    if (!navigator.wakeLock || listen.wake) return;
+    navigator.wakeLock.request("screen").then((w) => {
+      if (!listen.on) { w.release().catch(() => {}); return; }
+      listen.wake = w;
+      w.addEventListener("release", () => { if (listen.wake === w) listen.wake = null; });
+    }).catch(() => {});
+  }
+  document.addEventListener("visibilitychange", () => {
+    // In the background the browser cuts the microphone, so stop cleanly; back in front, keep the screen on again.
+    if (document.hidden) stopListen();
+    else if (listen.on) keepAwake(true);
+  });
+
+  const listenIntro = $("#listen-intro");
+  $("#btn-listen").addEventListener("click", () => {
+    if (listen.on || listen.busy) { stopListen(); return; }
+    if (store.get("listenUsed", false)) startListen();
+    else listenIntro.showModal();
+  });
+  $("#listen-start").addEventListener("click", () => { listenIntro.close(); startListen(); });
+  $("#listen-stop").addEventListener("click", () => {
+    if (listen.on || listen.busy) stopListen();
+    else { clearMarks(); updateListenBar(); }
+  });
+  $("#listen-go").addEventListener("click", () => {
+    const p = listen.on && listen.far ? listen.far.p : firstMarkPage();
+    if (!p) return;
+    listen.far = null;
+    goTo(p, false);
+    updateListenBar();
+  });
 
   // ---------- install (Android: one-tap install; in-app browsers can't install, so send people to Chrome) ----------
   const ua = navigator.userAgent;
