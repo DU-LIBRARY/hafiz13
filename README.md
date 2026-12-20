@@ -9,11 +9,20 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 - Opens on the page you were last reading.
 - Verse search (magnifier in the top bar): type Arabic words — vowels and spelling differences are ignored, so a plain "الصلاة" finds "الصَّلٰوةَ" — or a reference like `2:255`, `Yasin 12` or `Kahf`. Tap a result to open its page with the verse highlighted.
 - Apple Pencil: write anywhere on the page, including the margins. Circle or underline mistakes with the pen, or go over them with the highlighter, which sits under the letters so the text stays clear. The pencil always writes and your fingers still swipe and tap as usual. The toolbar (the pencil button in the top bar, or it appears the first time you write) has pen, highlighter, eraser, colours, undo and clear-page. Without a pencil, open the toolbar and write with a finger; tap **Done** to swipe pages again. Notes are saved on the device and listed under Contents → **Notes**. Turn them off under Display → **Show my pencil notes**.
+- Listen (the microphone button in the top bar): recite from anywhere and the app follows you word by word, turns the page with you, and marks a word you get wrong (red), miss or skip (amber). Tap a marked word to see why. Marks stay for review after you stop, until you tap **Clear** or start again. If you move to a place far from the open page, it tells you where it heard you and offers to go there instead of jumping. Display → **Check pronunciation while listening** also marks vowels, shaddah, madd and heavy or light letters (blue underline); this part is experimental.
 - Works offline once opened. No accounts, no tracking.
 
 ## Margin marks
 
 `tools/build_marks.py` reads the marks from the text (they are encoded on the end-of-ayah glyphs) and writes them into `mushaf.json`. It checks every surah's ayah count and finds 558 ruku', 30 paras (each starting at the top of a page), 7 manzils and 14 sajdahs. The source text has no ثلثة mark for para 27.
+
+## Listening
+
+Listening uses [Tilawa](https://tilawa.dev) (MIT), which runs entirely on the device: the voice is never uploaded, and Tilawa's optional usage counts are switched off. The first time, the app downloads the listening model from tilawa.dev (about 35 MB on a phone or tablet, 80 MB on a computer) and keeps it, so after that listening works offline too. Nothing is downloaded until someone taps the microphone button.
+
+It is for Ḥafṣ at a steady pace; very fast recitation and children's voices are not supported yet. It can miss a mistake and it can mark a correct word, so it helps with practice and does not replace a teacher. It has been tested here in Chrome on a computer with recorded recitation; Tilawa's own notes say Safari on iPhone and iPad has not yet been tested on a device.
+
+Words are numbered the way Tilawa counts them. `vendor/tilawa.js` is Tilawa bundled with onnxruntime-web; `tools/build_tilawa.sh` rebuilds it for a newer version.
 
 ## Install
 
@@ -24,3 +33,4 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 
 - Text and 13-line Taj Company layout: [Quranic Universal Library](https://qul.tarteel.ai) (Tarteel).
 - IndoPak Nastaleeq font: QuranWBW. Surah-name font: QUL.
+- Listening: [Tilawa](https://github.com/yazinsai/tilawa) by yazinsai, with onnxruntime-web (both MIT). Licences and notices: `vendor/LICENSES.md`.
