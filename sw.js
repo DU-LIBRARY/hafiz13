@@ -1,5 +1,5 @@
 // Offline support: everything the reader needs is cached on first visit.
-const CACHE = "hafiz13-v23";
+const CACHE = "hafiz13-v24";
 // The listening engine's WebAssembly runtime, loaded from tilawa.dev the first time someone listens.
 // Its files never change at a given address, so they are kept across app updates.
 const RUNTIME = "tilawa-runtime";

@@ -9,7 +9,7 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 - Opens on the page you were last reading.
 - Verse search (magnifier in the top bar): type Arabic words — vowels and spelling differences are ignored, so a plain "الصلاة" finds "الصَّلٰوةَ" — or a reference like `2:255`, `Yasin 12` or `Kahf`. Tap a result to open its page with the verse highlighted.
 - Apple Pencil: write anywhere on the page, including the margins. Circle or underline mistakes with the pen, or go over them with the highlighter, which sits under the letters so the text stays clear. The pencil always writes and your fingers still swipe and tap as usual. The toolbar (the pencil button in the top bar, or it appears the first time you write) has pen, highlighter, eraser, colours, undo and clear-page. Without a pencil, open the toolbar and write with a finger; tap **Done** to swipe pages again. Notes are saved on the device and listed under Contents → **Notes**. Turn them off under Display → **Show my pencil notes**.
-- Listen (the microphone button in the top bar): recite from anywhere and the app follows you word by word, turns the page with you, and marks a word you get wrong (red), miss or skip (amber). Tap a marked word to see why. Marks stay for review after you stop, until you tap **Clear** or start again. If you move to a place far from the open page, it tells you where it heard you and offers to go there instead of jumping. Display → **Check pronunciation while listening** also marks vowels, shaddah, madd and heavy or light letters (blue underline); this part is experimental.
+- Listen (the microphone button in the top bar): recite from the top of the open page, or from anywhere, and the app follows you word by word, turns the page with you, and marks a word you get wrong (red), miss or skip (amber). Tap a marked word to see why. Marks stay for review after you stop, until you tap **Clear** or start again. If you move to a place far from the open page, it tells you where it heard you and offers to go there instead of jumping. A wrong vowel or letter inside a word gets a blue underline when it is caught. Display → **Check tajwīd while listening** also marks shaddah, madd, ghunnah, qalqalah and heavy or light letters; this part is experimental. Display → **Larger listening model** catches more mistakes on computers and recent iPads.
 - Works offline once opened. No accounts, no tracking.
 
 ## Margin marks
@@ -19,6 +19,10 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 ## Listening
 
 Listening uses [Tilawa](https://tilawa.dev) (MIT), which runs entirely on the device: the voice is never uploaded, and Tilawa's optional usage counts are switched off. The first time, the app downloads the listening model from tilawa.dev (about 35 MB on a phone or tablet, 80 MB on a computer) and keeps it, so after that listening works offline too. Nothing is downloaded until someone taps the microphone button.
+
+What it is good at is words: a wrong, missed, extra or skipped word. It is weak at ḥarakāt. A wrong vowel inside a word is only sometimes caught, and the vowel at the end of a word (رَبِّ read as رَبُّ) is not checked at all, because Tilawa accepts any ending there. The small model that phones and tablets use also misses some short wrong words that the larger one catches.
+
+Listening starts from the ayah at the top of the open page, which lets it follow from the first words (about two seconds; starting anywhere else takes five or more). It still follows a reciter who goes elsewhere.
 
 It is for Ḥafṣ at a steady pace; very fast recitation and children's voices are not supported yet. It can miss a mistake and it can mark a correct word, so it helps with practice and does not replace a teacher. It has been tested here in Chrome on a computer with recorded recitation; Tilawa's own notes say Safari on iPhone and iPad has not yet been tested on a device.
 

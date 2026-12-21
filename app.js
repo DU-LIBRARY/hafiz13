@@ -24,7 +24,8 @@
     edgeTap: store.get("edgeTap", true),
     fill: store.get("fill", false),
     bookmarks: store.get("bookmarks", []),   // [{p, t}]
-    listenPron: store.get("listenPron", false),
+    listenPron: store.get("listenPron", false),   // also check tajwid (shaddah, madd, ghunnah...)
+    listenFull: store.get("listenFull", false),   // use the larger, more accurate listening model
   };
 
   let M = null;                 // { pages, surahs: [en, ar, tr, verses, startPage], juz: [startPage] }
@@ -448,6 +449,7 @@
     $("#opt-fill").checked = state.fill;
     $("#opt-ink").checked = inkState.show;
     $("#opt-pron").checked = state.listenPron;
+    $("#opt-full").checked = state.listenFull;
     settings.showModal();
   });
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -649,6 +651,7 @@
     if (e.target.id === "opt-margins") { state.margins = e.target.checked; store.set("margins", state.margins); rerenderAll(); }
     if (e.target.id === "opt-fill") { state.fill = e.target.checked; store.set("fill", state.fill); refitAll(); }
     if (e.target.id === "opt-ink") { inkState.show = e.target.checked; store.set("inkShow", inkState.show); document.body.classList.toggle("ink-hidden", !inkState.show); }
+    if (e.target.id === "opt-full") { state.listenFull = e.target.checked; store.set("listenFull", state.listenFull); }
     if (e.target.id === "opt-pron") { state.listenPron = e.target.checked; store.set("listenPron", state.listenPron); }
     if (e.target.id === "opt-edgetap") { state.edgeTap = e.target.checked; store.set("edgeTap", state.edgeTap); }
     if (e.target.id === "opt-spread") { state.spreadPref = e.target.checked; store.set("spread", state.spreadPref); buildSlots(); }
@@ -964,6 +967,8 @@
   const listen = {
     on: false, busy: false,
     tilawa: null,          // the loaded engine, kept for the next recitation
+    tier: "",              // which model it was loaded with
+    firstAt: -1,           // where in the mushaf this recitation was first followed (see wordOrder)
     session: null, mic: null, prepared: null, wake: null,
     now: null,             // key of the word being recited
     said: new Set(),       // words the engine has followed the reciter through in this recitation
@@ -990,6 +995,20 @@
     return ["pron", "Pronunciation"];
   }
 
+  // Vowels and letters inside a word are always checked. The tajwid checks are a setting: after one
+  // real mistake they can leave a trail of wrong marks on the words that follow.
+  const SOUND_CHECKS = ["short_vowel", "long_vowel", "vowel_length", ...Object.keys(LETTERS).map((l) => "consonant_" + l)];
+  /** A word's place in the mushaf as one number, for comparing which of two words comes first. */
+  function wordOrder(k) {
+    const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a);
+    return v ? v.i * 1000 + w : -1;
+  }
+  /** The ayah at the top of the open page, where a reciter most likely begins, to its surah's end. */
+  function openPassage() {
+    const p = pagesOfSlot(currentSlot)[0];
+    const v = verses.find((x) => x.wp.includes(p));
+    return v ? { surah: v.s, fromAyah: v.a, toAyah: M.surahs[v.s - 1][3] } : null;
+  }
   const keyOf = (w) => { const k = `${w.surah}:${w.ayah}:${w.word}`; return wordAlias.get(k) || k; };
   const wordEls = (k) => book.querySelectorAll(`.w[data-k="${k}"]`);
   /** Show a word's marks (called for every word as its page is drawn, and whenever a mark changes). */
@@ -1086,6 +1105,7 @@
       const o = e.observed && e.observed[0];
       if (e.state === "locked" && o) {
         const k = keyOf(o.word);
+        if (listen.firstAt < 0) listen.firstAt = wordOrder(o.span ? keyOf(o.span.start) : k);
         noteSaid(o.span, k);
         setNow(k);
         follow(k);
@@ -1099,7 +1119,11 @@
         // A pronunciation mark only counts on a word the reciter was actually followed through. When a
         // reciter moves to another place, the engine can briefly try the new words against the wrong ayah.
         if (cls === "pron" && !listen.said.has(first)) return;
-        addMark(e.id, e.errorClass === "skipped_passage" ? skippedRun(first) : [first], cls, label);
+        // The engine is told the top of the open page as the likely start. A reciter who begins further
+        // down has not missed what comes before, so nothing is marked ahead of where they were first followed.
+        if (cls === "miss" && (listen.firstAt < 0 || wordOrder(first) < listen.firstAt)) return;
+        // A skip still being weighed shows only where it starts; once confirmed, the whole stretch is marked.
+        addMark(e.id, e.errorClass === "skipped_passage" && e.state === "confirmed" ? skippedRun(first) : [first], cls, label);
       }
     } else return;
     updateListenBar();
@@ -1151,8 +1175,13 @@
   }
 
   function loadTilawa() {
-    if (listen.tilawa) return Promise.resolve(listen.tilawa);
-    return import("./vendor/tilawa.js").then((mod) => mod.createTilawa({
+    // "auto" is the engine's own choice: the small model on phones and tablets, the large one on computers.
+    const tier = state.listenFull ? "full" : "auto";
+    if (listen.tilawa && listen.tier === tier) return Promise.resolve(listen.tilawa);
+    const old = listen.tilawa;
+    listen.tilawa = null;
+    return Promise.resolve(old && old.dispose()).catch(() => {}).then(() => import("./vendor/tilawa.js")).then((mod) => mod.createTilawa({
+      tier,
       telemetry: false,     // no usage counts are sent: nothing leaves the device
       onProgress: (p) => {
         if (!listen.busy) return;
@@ -1160,7 +1189,7 @@
         else if (!p.fromCache && p.total) listen.status = `Downloading the listening model… ${Math.round(p.fraction * 100)}%`;
         updateListenBar();
       },
-    })).then((t) => (listen.tilawa = t));
+    })).then((t) => { listen.tier = tier; return (listen.tilawa = t); });
   }
 
   /** Called straight from a tap: iOS only starts audio that was opened during the tap itself. */
@@ -1189,7 +1218,7 @@
     listen.busy = true;
     listen.status = "Getting ready…";
     listen.far = null;
-    listen.said.clear(); listen.runStart = listen.runEnd = "";
+    listen.said.clear(); listen.runStart = listen.runEnd = ""; listen.firstAt = -1;
     clearMarks();
     setNow(null);
     showChrome(false);
@@ -1198,7 +1227,13 @@
     // Ask for the microphone first, so a refusal is known before a large download starts.
     stream.then(loadTilawa).then((tilawa) => {
       if (listen.prepared !== prepared) throw { cancelled: true };   // stopped while loading
-      session = tilawa.startFreeRecitation({ pronunciation: state.listenPron });
+      // Telling the engine where the reciter is about to begin lets it follow from the first words
+      // (about two seconds, against up to twenty when it must search the whole Quran) and report a
+      // missed word as soon as it is passed. It still follows a reciter who goes anywhere else.
+      const policy = { pronunciation: state.listenPron ? true : { classes: SOUND_CHECKS } };
+      const passage = openPassage();
+      try { session = passage ? tilawa.startMemorization(passage, policy) : tilawa.startFreeRecitation(policy); }
+      catch (err) { if (!(err instanceof RangeError)) throw err; session = tilawa.startFreeRecitation(policy); }
       session.subscribe(onListenEvent);
       return tilawa.listen(session, { prepared, onError: (err) => { if (!err || err.name !== "SessionEndedError") stopListen(micWords(err)); } });
     }).then((mic) => {
