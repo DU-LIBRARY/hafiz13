@@ -128,11 +128,12 @@
         <span></span><strong>Listen to my recitation</strong><button class="text" data-close>Cancel</button>
       </div>
       <div class="intro">
-        <p>Recite from anywhere and the app follows you word by word. A word you get wrong, miss or skip is marked on the page; tap a marked word to see why.</p>
+        <p>Recite from the top of the open page, or from anywhere, and the app follows you word by word. A word you get wrong, miss or skip is marked on the page; tap a marked word to see why.</p>
         <ul>
           <li>It listens on this device. Your voice is never sent anywhere.</li>
           <li>The first time, it downloads the listening model from tilawa.dev: about 35 MB on a phone or tablet, 80 MB on a computer. After that it works offline.</li>
           <li>For Ḥafṣ at a steady pace. Very fast recitation and children's voices are not supported yet.</li>
+          <li>It is good at wrong, missed and skipped words. It is weak at ḥarakāt: a wrong vowel inside a word is sometimes caught, and the vowel at the end of a word is not checked at all.</li>
           <li>It can miss a mistake and it can be wrong. It helps you practise; it does not replace your teacher.</li>
         </ul>
         <button id="listen-start" class="install-go">Start listening</button>
@@ -168,8 +169,12 @@
         <input type="checkbox" id="opt-ink">
       </label>
       <label class="toggle">
-        <span>Check pronunciation while listening<small>Also marks vowels, shaddah, madd and heavy or light letters. Experimental: expect some wrong marks.</small></span>
+        <span>Check tajwīd while listening<small>Also marks shaddah, madd, ghunnah, qalqalah and heavy or light letters. Experimental: expect some wrong marks.</small></span>
         <input type="checkbox" id="opt-pron">
+      </label>
+      <label class="toggle">
+        <span>Larger listening model<small>Catches more mistakes. A 68 MB download instead of 25 MB, and heavier to run: for computers and recent iPads, not phones. Turn it off if listening lags or the app closes.</small></span>
+        <input type="checkbox" id="opt-full">
       </label>
       <label class="toggle">
         <span>Tap edges to turn pages<small>Left edge forward, right edge back; tap the middle for the menu</small></span>
