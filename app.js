@@ -25,7 +25,8 @@
     fill: store.get("fill", false),
     bookmarks: store.get("bookmarks", []),   // [{p, t}]
     listenPron: store.get("listenPron", false),   // also check tajwid (shaddah, madd, ghunnah...)
-    listenFull: store.get("listenFull", false),   // use the larger, more accurate listening model
+    listenFull: store.get("listenFull", false),
+    listenBleep: store.get("listenBleep", true),  // sound a short bleep when a mistake is marked   // use the larger, more accurate listening model
   };
 
   let M = null;                 // { pages, surahs: [en, ar, tr, verses, startPage], juz: [startPage] }
@@ -450,6 +451,7 @@
     $("#opt-ink").checked = inkState.show;
     $("#opt-pron").checked = state.listenPron;
     $("#opt-full").checked = state.listenFull;
+    $("#opt-bleep").checked = state.listenBleep;
     settings.showModal();
   });
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -651,6 +653,7 @@
     if (e.target.id === "opt-margins") { state.margins = e.target.checked; store.set("margins", state.margins); rerenderAll(); }
     if (e.target.id === "opt-fill") { state.fill = e.target.checked; store.set("fill", state.fill); refitAll(); }
     if (e.target.id === "opt-ink") { inkState.show = e.target.checked; store.set("inkShow", inkState.show); document.body.classList.toggle("ink-hidden", !inkState.show); }
+    if (e.target.id === "opt-bleep") { state.listenBleep = e.target.checked; store.set("listenBleep", state.listenBleep); }
     if (e.target.id === "opt-full") { state.listenFull = e.target.checked; store.set("listenFull", state.listenFull); }
     if (e.target.id === "opt-pron") { state.listenPron = e.target.checked; store.set("listenPron", state.listenPron); }
     if (e.target.id === "opt-edgetap") { state.edgeTap = e.target.checked; store.set("edgeTap", state.edgeTap); }
@@ -968,6 +971,7 @@
     on: false, busy: false,
     tilawa: null,          // the loaded engine, kept for the next recitation
     tier: "",              // which model it was loaded with
+    bleeped: new Set(),    // mistakes already sounded, so each one bleeps once
     firstAt: -1,           // where in the mushaf this recitation was first followed (see wordOrder)
     session: null, mic: null, prepared: null, wake: null,
     now: null,             // key of the word being recited
@@ -1051,7 +1055,26 @@
     if (old) repaint(old);
     if (k) repaint(k);
   }
+  /** A short bleep the moment a mistake is marked, the way a teacher taps the desk. Once per mistake. */
+  function bleep(id) {
+    if (!state.listenBleep || !listen.on || listen.bleeped.has(id)) return;
+    listen.bleeped.add(id);
+    if (navigator.vibrate) { try { navigator.vibrate(70); } catch { /* not allowed here */ } }
+    // It plays on the microphone's own audio context, which the tap that started listening has unlocked.
+    const ctx = listen.prepared && listen.prepared.context;
+    if (!ctx || ctx.state !== "running") return;
+    try {
+      const osc = ctx.createOscillator(), gain = ctx.createGain(), t = ctx.currentTime;
+      osc.type = "sine"; osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t); osc.stop(t + 0.18);
+    } catch { /* no sound on this device: the mark on the page still shows */ }
+  }
   function addMark(id, keys, cls, label) {
+    bleep(id);
     dropMark(id);
     listen.ids.set(id, keys);
     for (const k of keys) { listen.marks.set(k, { cls, label, id }); repaint(k); }
@@ -1218,7 +1241,7 @@
     listen.busy = true;
     listen.status = "Getting ready…";
     listen.far = null;
-    listen.said.clear(); listen.runStart = listen.runEnd = ""; listen.firstAt = -1;
+    listen.said.clear(); listen.runStart = listen.runEnd = ""; listen.firstAt = -1; listen.bleeped.clear();
     clearMarks();
     setNow(null);
     showChrome(false);
