@@ -441,7 +441,7 @@
   // ---------- dialogs ----------
   const contents = $("#contents"), settings = $("#settings"), find = $("#find");
   document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
-  [contents, settings, find, $("#listen-intro"), $("#hk-choose")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+  [contents, settings, find, $("#listen-intro"), $("#hk-choose"), $("#log")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
 
   let tab = "surah";
   $("#btn-contents").addEventListener("click", () => { $("#search").value = ""; renderList(); contents.showModal(); scrollToCurrent(); });
@@ -691,6 +691,18 @@
     if (store.get("harakatChosen", false)) return;
     state.listenHarakat = false; store.set("listenHarakat", false);
     $("#opt-harakat").checked = false; showHarakatOptions();
+  });
+  // The listening log: what was followed, marked and checked, to copy and send when something looks wrong.
+  const logSheet = $("#log");
+  $("#btn-log").addEventListener("click", () => {
+    $("#log-text").textContent = listenLog.length ? listenLog.join("\n") : "Nothing yet. Start listening, recite, then come back here.";
+    logSheet.showModal();
+    $("#log-text").scrollTop = 1e9;
+  });
+  $("#log-copy").addEventListener("click", () => {
+    const text = `Quran app listening log (${navigator.userAgent})\n` + listenLog.join("\n"), done = () => toast("Copied. Paste it into a message.");
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, () => toast("Could not copy. Select the text and copy it by hand."));
+    else toast("Select the text and copy it by hand.");
   });
   function applyTheme(t) {
     state.theme = t; store.set("theme", t);
@@ -1005,6 +1017,7 @@
     tilawa: null,          // the loaded engine, kept for the next recitation
     tier: "",              // which model it was loaded with
     bleeped: new Set(),    // mistakes already sounded, so each one bleeps once
+    bleptAt: new Map(),    // word key -> when it last bleeped
     firstAt: -1,           // where in the mushaf this recitation was first followed (see wordOrder)
     session: null, mic: null, prepared: null, wake: null,
     now: null,             // key of the word being recited
@@ -1048,7 +1061,7 @@
   /** Show a word's marks (called for every word as its page is drawn, and whenever a mark changes). */
   function paintWord(e) {
     const k = e.dataset.k, m = listen.marks.get(k);
-    e.classList.remove("flag", "err", "miss", "pron");
+    e.classList.remove("flag", "err", "miss", "pron", "maybe");
     if (m) e.classList.add("flag", m.cls);
     e.classList.toggle("now", listen.now === k);
   }
@@ -1087,9 +1100,11 @@
   }
   /** A short bleep the moment a mistake is marked, the way a teacher taps the desk. Once per mistake. */
   let lastBleep = 0;
-  function bleep(id) {
+  function bleep(id, key) {
     if (!state.listenBleep || !listen.on || listen.bleeped.has(id)) return;
     listen.bleeped.add(id);
+    // One mistake can be reported more than once (suspected, then confirmed under another name): one bleep per word.
+    if (key) { if (performance.now() - (listen.bleptAt.get(key) || -1e9) < 8000) return; listen.bleptAt.set(key, performance.now()); }
     if (performance.now() - lastBleep < 400) return;   // several marks at once (an ayah just checked) sound once
     lastBleep = performance.now();
     if (navigator.vibrate) { try { navigator.vibrate(70); } catch { /* not allowed here */ } }
@@ -1107,14 +1122,17 @@
     } catch { /* no sound on this device: the mark on the page still shows */ }
   }
   function addMark(id, keys, cls, label, kind) {
-    bleep(id);
+    const before = listen.marks.get(keys[0]);
+    if (!before || before.id !== id || before.label !== label) logLine(`marked ${keys[0]}${keys.length > 1 ? " (+" + (keys.length - 1) + " words)" : ""}: ${label}`);
+    bleep(id, keys[0]);
     dropMark(id);
     listen.ids.set(id, keys);
-    for (const k of keys) { listen.marks.set(k, { cls, label, id, kind }); repaint(k); }
+    for (const k of keys) { listen.marks.set(k, { cls, label, id, kind, at: (before && before.at) || performance.now() }); repaint(k); }
   }
-  function dropMark(id) {
+  function dropMark(id, why) {
     const keys = listen.ids.get(id);
     if (!keys) return;
+    if (why) logLine(`mark on ${keys[0]} withdrawn (${why})`);
     listen.ids.delete(id);
     for (const k of keys) if ((listen.marks.get(k) || {}).id === id) { listen.marks.delete(k); repaint(k); }
   }
@@ -1168,11 +1186,27 @@
         setNow(k);
         follow(k);
         listen.status = "follow";
-      } else if (e.state === "lost") listen.status = "lost";
+      } else if (e.state === "lost") { if (listen.status !== "lost") logLine("lost the place"); listen.status = "lost"; }
       else if (listen.status !== "follow") listen.status = "hear";
     } else if (e.type === "checker") {
-      if (e.state === "resolved" || e.state === "uncertain") dropMark(e.id);
-      else if (e.state === "confirmed" || e.due) {
+      if (e.state === "resolved") dropMark(e.id, "corrected or explained");
+      else if (e.state === "uncertain") {
+        // Too unclear to call a mistake, but something was heard differently here: it stays as a soft mark.
+        const keys = listen.ids.get(e.id);
+        if (keys && (listen.marks.get(keys[0]) || {}).id === e.id) addMark(e.id, [keys[0]], "maybe", "Unclear: possibly a mistake here", "unclear");
+      } else if (e.state === "suspected" && !e.due) {
+        // The follower suspects a mistake within half a second and confirms it a second or more later.
+        // In testing it suspected nothing in thousands of correctly recited words, so the word is marked
+        // (and bleeped) at once, softly; the mark firms up when confirmed and goes if it is withdrawn.
+        const first = keyOf(e.location), had = listen.marks.get(first);
+        if (listen.ids.has(e.id) || (had && had.cls !== "pron") || listen.firstAt < 0 || wordOrder(first) < listen.firstAt) return;
+        if (!/^(wrong_word|added_word|omitted_word|skipped_passage)$/.test(e.errorClass)) return;
+        // After a real mistake the follower briefly doubts words further back in the same ayah and then
+        // withdraws it: a suspicion behind a mark just made waits for confirmation.
+        const ayah = first.slice(0, first.lastIndexOf(":") + 1), at = wordOrder(first);
+        for (const [k, m] of listen.marks) if (m.cls !== "pron" && k.startsWith(ayah) && wordOrder(k) > at && performance.now() - (m.at || 0) < 8000) return;
+        addMark(e.id, [first], "maybe", "Something was different here", "suspected");
+      } else if (e.state === "confirmed" || e.due) {
         const [cls, label] = mistakeKind(e.errorClass), first = keyOf(e.location);
         // A pronunciation mark only counts on a word the reciter was actually followed through. When a
         // reciter moves to another place, the engine can briefly try the new words against the wrong ayah.
@@ -1199,10 +1233,11 @@
     if (listen.busy) text = listen.status;
     else if (!listen.on) text = `${n} marked · tap a word to see why`;
     else if (listen.far) text = `Heard ${M.surahs[listen.far.s - 1][0]} ${listen.far.s}:${listen.far.a}`;
-    else if (listen.status === "follow") text = "Following" + marked + (hk.note ? " · " + hk.note : "");
+    else if (listen.status === "follow") text = "Following" + marked;
     else if (listen.status === "lost") text = "Lost your place — keep reciting" + marked;
     else if (listen.status === "hear") text = "Finding your place…" + marked;
     else text = "Listening — start reciting";
+    if (listen.on && !listen.far && hk.note) text += " · " + hk.note;
     $("#listen-text").textContent = text;
     // While listening, "Go there" opens the place that was heard; afterwards, "Show" opens the first marked word.
     const review = !active && n ? firstMarkPage() : 0;
@@ -1276,7 +1311,7 @@
     listen.busy = true;
     listen.status = "Getting ready…";
     listen.far = null;
-    listen.said.clear(); listen.runStart = listen.runEnd = ""; listen.firstAt = -1; listen.bleeped.clear();
+    listen.said.clear(); listen.runStart = listen.runEnd = ""; listen.firstAt = -1; listen.bleeped.clear(); listen.bleptAt.clear();
     resetHarakat();
     clearMarks();
     setNow(null);
@@ -1292,8 +1327,10 @@
       // The word-follower marks wrong, missed, extra and skipped words. Its own check of sounds is
       // optional: it put marks on correctly recited words in testing. Vowels and letters are judged by
       // the ḥarakāt check at each stop.
-      const policy = { pronunciation: state.listenPron };
+      // A wrong word is confirmed as soon as the next word begins, not after a fixed wait.
+      const policy = { pronunciation: state.listenPron, confirm: { after: "next-word" } };
       const passage = openPassage();
+      logLine(`listening started on page ${state.page}` + (passage ? `, from ${passage.surah}:${passage.fromAyah}` : "") + `; word model ${tilawa.model.tier || tilawa.model.id}; ḥarakāt check ${state.listenHarakat ? state.harakatSet : "off"}`);
       try { session = passage ? tilawa.startMemorization(passage, policy) : tilawa.startFreeRecitation(policy); }
       catch (err) { if (!(err instanceof RangeError)) throw err; session = tilawa.startFreeRecitation(policy); }
       startHarakat(session);
@@ -1326,6 +1363,7 @@
     keepAwake(false);
     setNow(null);
     updateListenBar();
+    logLine("listening stopped" + (message ? ": " + message : ""));
     if (message) toast(message, 6000);
     if (!mic) { if (prepared) prepared.release(); return; }
     // Ending the take settles every mistake still being weighed; those events arrive before this resolves.
@@ -1376,27 +1414,31 @@
   // reciter has stopped, never while it is being recited.
   const hk = {
     api: null, loading: null,   // the checker, and the promise of it while the model loads
-    buf: [],                    // the microphone's audio as the engine hears it: [{ t (ms), pcm (16 kHz) }]
+    buf: [],                    // the last few seconds of microphone audio: [{ t (ms), pcm (16 kHz) }]
     words: [],                  // the words followed, in the order heard: [{ k, t (ms, when its sound began) }]
-    cut: 0,                     // where the stretch being recited now begins in the audio (ms)
-    onset: -1,                  // when sound was first heard after that
-    level: 0, quiet: 0, speech: 0, fired: false,   // the stop detector: loudness, ms of silence, ms of sound, stop already handled
-    energy: 0, count: 0,        // the 20 ms frame being measured
-    taken: 0, soundAt: 0,       // how many of `words` earlier stretches used; when sound last began after a silence
-    floor: 1,                   // the quietest the room has been lately
+    taken: 0,                   // how many of `words` earlier stretches used
+    take: null,                 // the stretch being heard now by Quran Lab's model
     jobs: 0, note: "",
     live: false,
   };
-  const HK_KEEP_MS = 240000;    // no stretch is longer than this much audio kept
-
-  // Why an ayah was or was not checked, for anyone looking at the console.
-  const hkLog = (...a) => console.debug("harakat:", ...a);
-  function resetHarakat() {
-    hk.buf = []; hk.words = []; hk.cut = 0; hk.onset = -1; hk.level = 0; hk.quiet = 0; hk.speech = 0; hk.fired = false;
-    hk.energy = 0; hk.count = 0; hk.taken = 0; hk.soundAt = 0; hk.floor = 1;
-    hk.note = ""; hk.live = false;
+  // This much silence after recitation is a stop: Quran Lab's model hears it, not the loudness of the
+  // room, so a breath or background noise does not hide it.
+  const STOP_MS = 500;
+  const HK_TAIL_MS = 8000;      // audio kept in case a stretch has to begin a moment in the past
+  // What was and was not checked, and why: shown in Display → Listening log, to copy and send when
+  // something looks wrong.
+  const listenLog = [];
+  function logLine(text) {
+    const d = new Date(), time = [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+    listenLog.push(time + "  " + text);
+    if (listenLog.length > 400) listenLog.splice(0, 100);
+    console.debug("listen:", text);
   }
-
+  const hkLog = (...a) => logLine("ḥarakāt: " + a.join(" "));
+  function resetHarakat() {
+    if (hk.take) hk.take.cancel();
+    hk.buf = []; hk.words = []; hk.taken = 0; hk.take = null; hk.note = ""; hk.live = false;
+  }
   function harakatKey() {
     // The web key is public by design and works only from this site's address. A local copy of the
     // app uses its own development key from a file that is never committed.
@@ -1429,65 +1471,89 @@
     return hk.loading;
   }
 
-  // This much silence after recitation is a stop. Less is not: the closure of a doubled ب or of a heavy
-  // letter is silent for up to half a second in the middle of a word.
-  const STOP_MS = 600;
   function startHarakat(session) {
     if (!state.listenHarakat) return;
     hk.live = true;
-    // The same 16 kHz audio the word-follower hears, on the same clock as its events.
+    // The same 16 kHz audio the word-follower hears, on the same clock as its events. It goes straight
+    // into the take being heard, so that when the reciter stops only the judging is left to do.
     session.onAudio((pcm, startMs) => {
-      hk.buf.push({ t: startMs, pcm: pcm.slice() });
-      while (hk.buf.length > 1 && hk.buf[0].t + hk.buf[0].pcm.length / 16 < Math.min(hk.cut, startMs - HK_KEEP_MS)) hk.buf.shift();
-      hearStops(pcm, startMs);
+      const copy = pcm.slice();
+      hk.buf.push({ t: startMs, pcm: copy });
+      while (hk.buf.length > 1 && startMs - hk.buf[0].t > HK_TAIL_MS) hk.buf.shift();
+      if (hk.take) hk.take.push(copy);
     });
-    loadHarakat();
+    const ready = !!hk.api;
+    loadHarakat().then((api) => {
+      if (!api || !api.canJudge || !hk.live || hk.take) return;
+      // A model that finished loading in the middle of a recitation joins it partway: that first stretch is not judged.
+      beginTake(hk.buf.length ? hk.buf[0].t : 0, !ready && hk.words.length > 0);
+    });
   }
 
-  /** Listens for the reciter stopping: silence, much quieter than the recitation, for STOP_MS. */
-  function hearStops(pcm, startMs) {
-    // The audio arrives a few milliseconds at a time: it is measured in 20 ms frames across those pieces.
-    for (let i = 0; i < pcm.length; i++) {
-      hk.energy += pcm[i] * pcm[i];
-      if (++hk.count < 320) continue;
-      const rms = Math.sqrt(hk.energy / 320), t = startMs + (i + 1) / 16 - 20;
-      hk.energy = 0; hk.count = 0;
-      hk.level = Math.max(hk.level * 0.9995, rms);       // how loud the recitation has been lately
-      hk.floor = Math.min(hk.floor * 1.002 + 1e-7, rms); // and how quiet the room is
-      // Silence is well below the recitation and near the room's own level, wherever that is.
-      const quiet = Math.max(hk.level * 0.03, Math.min(hk.level * 0.15, Math.sqrt(Math.max(hk.floor, 1e-6) * hk.level)));
-      if (rms > quiet && rms > 1e-4) {
-        if (hk.onset < 0) hk.onset = t;
-        if (hk.quiet > 0 || !hk.speech) hk.soundAt = t;      // sound beginning after a silence
-        hk.speech += 20; hk.quiet = 0; hk.fired = false;
-      } else if (hk.speech > 0) {
-        hk.quiet += 20;
-        if (hk.quiet >= STOP_MS && !hk.fired) {
-          hk.fired = true;
-          const stopped = t + 20 - hk.quiet;             // when the silence began
-          // The word-follower reports a word a moment after it is said: let it catch up, then cut mid-pause.
-          setTimeout(() => endStretch(stopped, stopped + STOP_MS / 2), 350);
-        }
-      }
-    }
-  }
-
-  /** The audio between two times (ms on the session clock), as one array. */
-  function audioBetween(t0, t1) {
-    const parts = [];
-    let n = 0;
+  /** Begin hearing a stretch, from time `from` (ms on the session clock; the audio since then is kept). */
+  function beginTake(from, partial) {
+    if (!hk.api || !hk.live) return;
+    let take;
+    try { take = hk.api.openTake({ stopMs: STOP_MS, onEnd: (reason) => endTake(take, reason) }); }
+    catch (err) { console.error(err); hkLog("could not begin a stretch:", err && (err.code || err.message)); return; }
+    take.partial = !!partial; take.start = -1;
     for (const c of hk.buf) {
       const end = c.t + c.pcm.length / 16;
-      if (end <= t0 || c.t >= t1) continue;
-      const from = Math.max(0, Math.round((t0 - c.t) * 16)), to = Math.min(c.pcm.length, Math.round((t1 - c.t) * 16));
-      if (to > from) { parts.push(c.pcm.subarray(from, to)); n += to - from; }
+      if (end <= from) continue;
+      const cut = c.t >= from ? 0 : Math.round((from - c.t) * 16);
+      if (take.start < 0) take.start = c.t + cut / 16;
+      take.push(cut ? c.pcm.subarray(cut) : c.pcm);
     }
-    const out = new Float32Array(n);
-    let at = 0;
-    for (const p of parts) { out.set(p, at); at += p.length; }
-    return out;
+    if (take.start < 0) take.start = from;
+    hk.take = take;
   }
-  const audioEnd = () => { const c = hk.buf[hk.buf.length - 1]; return c ? c.t + c.pcm.length / 16 : 0; };
+
+  /** A stretch has ended: the reciter stopped (the model heard the silence), or listening was stopped. */
+  function endTake(take, reason) {
+    if (take.done) return;
+    take.done = true;
+    if (hk.take === take) hk.take = null;
+    const heard = take.speechStart >= 0, stopped = take.speechEnd >= 0 ? take.start + take.speechEnd : take.start + take.pushed / 16;
+    // The follower gives each word the time its sound began: this stretch is the words that began before the stop.
+    const said = [];
+    if (heard) while (hk.taken < hk.words.length && hk.words[hk.taken].t <= stopped + 120) said.push(hk.words[hk.taken++]);
+    // When listening ends, the follower can point at the first word of the next ayah without it being said.
+    const tail = said[said.length - 1];
+    if (said.length > 1 && tail.t > stopped - 100 && tail.k.endsWith(":1")) { said.pop(); hk.taken--; }
+    const st = judgeable(take, said, heard, stopped);
+    // The next stretch begins in the middle of the pause. Only one take can be open: finish this one first.
+    const next = () => { if (hk.live && reason !== "stopped") beginTake(stopped + STOP_MS / 2); };
+    if (!st) { take.cancel().then(next, next); return; }
+    take.finish().then(() => { next(); checkStretch(st); }, (err) => { console.error(err); hkLog(st.name, "not checked:", err && (err.code || err.message)); next(); });
+  }
+
+  /** The stretch to check, or null with the reason logged. */
+  function judgeable(take, said, heard, stopped) {
+    if (!heard) return null;                               // silence, or a noise that was not recitation
+    if (!said.length) { hkLog("a stop with no words followed before it"); return null; }
+    const first = said[0], last = said[said.length - 1], name = first.k === last.k ? first.k : `${first.k} to ${last.k}`;
+    const skip = (why) => { hkLog(name, "left unchecked:", why); return null; };
+    if (take.partial) return skip("the ḥarakāt model finished loading partway through it");
+    // The words must run forward with none unaccounted for, and the first must be the first sound heard.
+    if (first.t - (take.start + take.speechStart) > 2500) return skip("its first words were not followed");
+    const keys = [first.k];
+    for (let k = first.k, n = 0; k !== last.k; n++) {
+      k = nextKey(k);
+      if (!k || n > 160) return skip("the reciter moved to another place");
+      keys.push(k);
+    }
+    // The follower sometimes reports every second or third word; a larger jump is the reciter moving. (The
+    // first words of a recitation come before it has found the place, so that first step can be any size.)
+    let at = 0;
+    for (const [n, w] of said.entries()) {
+      const i = keys.indexOf(w.k, at);
+      if (i < 0 || (i - at > 3 && !(n === 1 && said[0].run))) return skip("the reciter went back or moved on");
+      at = i;
+    }
+    if (keys.length < 2) return skip("a single word");
+    if (stopped - take.start > 200000) return skip("too long");
+    return { name, keys, take, at: performance.now() };
+  }
 
   /** Called for every word the reciter is followed onto, with the time its sound began. */
   function trackWord(k, t, runStart) {
@@ -1496,56 +1562,20 @@
     if (last && last.k === k) return;
     // The first words of a recitation are heard before the follower has found the place: it then says
     // where the run it heard began, and that is where this stretch begins.
-    if (!hk.words.length && runStart && runStart !== k) hk.words.push({ k: runStart, t: Math.max(hk.cut, hk.onset) });
+    if (!hk.words.length && runStart && runStart !== k) hk.words.push({ k: runStart, run: true, t: hk.take && hk.take.speechStart >= 0 ? hk.take.start + hk.take.speechStart : 0 });
     hk.words.push({ k, t });
     if (hk.words.length > 4000) { hk.words.splice(0, 2000); hk.taken = Math.max(0, hk.taken - 2000); }
-  }
-
-  /** The reciter stopped at `stopped`: check what was recited since the stop before, and begin anew at `cut`. */
-  function endStretch(stopped, cut) {
-    const from = hk.cut, onset = hk.onset;
-    hk.cut = Math.min(cut, audioEnd());
-    // If the reciter has already begun again, that sound belongs to the stretch to come.
-    const again = !hk.fired && hk.soundAt > stopped;
-    hk.onset = again ? hk.soundAt : -1; hk.speech = again ? Math.max(20, audioEnd() - hk.soundAt) : 0;
-    // The follower gives each word the time its sound began: this stretch is the words that began before the stop.
-    const said = [];
-    while (hk.taken < hk.words.length && hk.words[hk.taken].t <= stopped + 120) said.push(hk.words[hk.taken++]);
-    // When listening ends, the follower can point at the first word of the next ayah without it being said.
-    const tail = said[said.length - 1];
-    if (said.length > 1 && tail.t > stopped - 100 && tail.k.endsWith(":1")) { said.pop(); hk.taken--; }
-    if (!said.length) { hkLog("a stop with no words followed before it"); return; }
-    const first = said[0], last = said[said.length - 1], name = first.k === last.k ? first.k : `${first.k} to ${last.k}`;
-    const skip = (why) => hkLog(name, "left unchecked:", why);
-    if (listen.on && listen.status !== "follow") return skip("the place was lost");
-    // The words must run forward with none unaccounted for, and the first must be the first sound heard.
-    if (onset >= 0 && first.t - onset > 2500) return skip("its first words were not followed");
-    const keys = [first.k];
-    for (let k = first.k, n = 0; k !== last.k; n++) {
-      k = nextKey(k);
-      if (!k || n > 160) return skip("the reciter moved to another place");
-      keys.push(k);
-    }
-    let at = 0;
-    for (const w of said) {
-      const i = keys.indexOf(w.k, at);
-      if (i < 0 || i - at > 2) return skip("the reciter went back or moved on");
-      at = i;
-    }
-    if (keys.length < 2) return skip("a single word");
-    const samples = audioBetween(from, hk.cut);
-    if (samples.length < 16000 * 0.8 || samples.length > 16000 * 200) return skip("too short or too long");
-    checkStretch({ name, keys, samples });
   }
 
   /** When listening stops, what was recited since the last stop is checked too. */
   function endHarakat() {
     if (!hk.live) return;
     hk.live = false;
-    if (hk.speech > 0 && !hk.fired) endStretch(audioEnd() - hk.quiet, audioEnd());
+    const take = hk.take;
+    if (take) endTake(take, "stopped");
   }
 
-  /** Check one stretch: the words `keys`, in order, with their audio. */
+  /** Check one stretch: the words `keys`, in order, and the finished take that heard them. */
   function checkStretch(st, settled) {
     // A skipped passage or an extra word means the sounds will not line up, so the stretch is left
     // unchecked. A word marked wrong still lines up, and a word left out is simply left out of what is
@@ -1556,24 +1586,25 @@
       let cur = ayahs[ayahs.length - 1];
       if (!cur || cur.surah !== s || cur.ayah !== a) ayahs.push(cur = { surah: s, ayah: a, n: verseIndex.get(s + ":" + a).wp.length, from: w, to: w, omit: [] });
       cur.to = w;
-      if (!m || m.cls === "pron" || m.kind === "wrong_word") continue;
+      if (!m || m.cls === "pron" || m.kind === "wrong_word" || m.kind === "unclear") continue;
       if (m.kind === "omitted_word" && settled) { cur.omit.push(w); continue; }
+      if (m.kind === "suspected" && settled) continue;
       if (!settled) setTimeout(() => checkStretch(st, true), 4000);
       else hkLog(st.name, "left unchecked: it has a skipped passage or an extra word");
       return;
     }
     hk.jobs++;
     if (hk.api) { hk.note = "checking ḥarakāt"; updateListenBar(); }
-    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, samples: st.samples, set: state.harakatSet, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
-      hkLog(st.name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked` : r && r.skipped || "not checked");
+    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, take: st.take, set: state.harakatSet, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
+      hkLog(st.name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked, ${((performance.now() - st.at) / 1000).toFixed(1)} s after the stop was heard` : r && r.skipped || "not checked");
       if (!r || !r.flags) return;
       const perWord = new Map();
       for (const f of r.flags) { const raw = `${f.surah}:${f.ayah}:${f.word}`, key = wordAlias.get(raw) || raw; perWord.set(key, [...(perWord.get(key) || []), f]); }
       for (const [key, fs] of perWord) {
         const had = listen.marks.get(key);
         if (had && had.cls !== "pron") {
-          // The word-follower already marked this word wrong. If one vowel is all that differed, say which.
-          if (had.kind === "wrong_word" && fs.length === 1 && /^(vowel_|short_to_long|long_to_short)/.test(fs[0].cls)) had.label = fs[0].label;
+          // The word-follower already marked this word. If one vowel is all that differed, say which.
+          if (/^(wrong_word|unclear|suspected)$/.test(had.kind) && fs.length === 1 && /^(vowel_|short_to_long|long_to_short)/.test(fs[0].cls)) had.label = fs[0].label;
           continue;
         }
         addMark(`hk:${key}`, [key], "pron", fs.map((f) => f.label).join(" · "));
