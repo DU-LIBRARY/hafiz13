@@ -72,8 +72,9 @@ export async function createHarakat({ key, onProgress }) {
     /**
      * The units of a stretch of recitation as it was read, built from the forms the reference lists for
      * each word: a word before a stop in its stopping form, a word after one in its starting form, and the
-     * words on each side of two ayahs read without a stop in their joined forms. A word the reciter left
-     * out is left out. `list` is every word of the stretch in order; `stops` holds the words a stop follows.
+     * words on each side of two ayahs read without a stop in their joined forms. The stretch itself begins
+     * after a stop and ends on one, wherever in an ayah that is. A word the reciter left out is left out.
+     * `list` is every word of the stretch in order; `stops` holds the words a stop follows.
      */
     function unitsAsRead(list, stops) {
       const said = list.filter((x) => !x.omitted), units = [], words = [], lengthening = [];
@@ -82,7 +83,7 @@ export async function createHarakat({ key, onProgress }) {
         const before = said[n - 1], after = said[n + 1];
         const start = !before || stops.has(before.g) ? "ibtida" : "wasl", end = !after || stops.has(x.g) ? "waqf" : "wasl";
         // Read on across the ayah's boundary: the first word of an ayah from the one before, the last into the next.
-        const cross = (start === "wasl" && x.k === 0) || (end === "wasl" && x.last);
+        const cross = (start === "wasl" && x.k === 0) || (end === "wasl" && x.lastOfAyah);
         const form = x.w.forms.find((f) => f.wajh == null && f.crossAyah === cross && f.start === start && f.end === end && (end === "wasl" || f.mode === "sukun"));
         const u = form ? form.units : x.w.units;
         if (n) { units.push(BAR); words.push(before.g); }
@@ -97,22 +98,30 @@ export async function createHarakat({ key, onProgress }) {
 
     let busy = Promise.resolve();
     /**
-     * Check a stretch of recitation: one ayah from its first word to its stop, or up to a few ayahs read
-     * one into the next. `ayahs` is [{ surah, ayah, omit: [words left out, from 0] }] in order, and
-     * `samples` their audio at 16 kHz. `madd` and `qalqalah` add those two checks.
-     * Resolves with { flags: [{ ayah (its place in `ayahs`), word, cls, label }], wordCounts } or { skipped }.
+     * Check a stretch of recitation, from a stop to a stop: a whole ayah, part of one, or ayahs read one
+     * into the next. `ayahs` is, in order, [{ surah, ayah, n, from, to, omit }]: the ayah, how many words
+     * the mushaf writes it in, the first and last of them recited (from 1), and those left out. `samples`
+     * is the stretch's audio at 16 kHz. `madd` and `qalqalah` add those two checks.
+     * Resolves with { flags: [{ surah, ayah, word (the mushaf's, from 1), cls, label }] } or { skipped }.
      */
     function check({ ayahs, samples, set = "strict", madd = false, qalqalah = false }) {
       const run = async () => {
         if (!canJudge) return { skipped: "This model build has no calibration, so nothing is judged." };
-        const plain = ayahs.length === 1 && !(ayahs[0].omit || []).length;
-        // Every word of the stretch, with its place: g counts through the whole stretch.
+        // Every word of the stretch, with its place: g counts through the whole stretch, m is the mushaf's word.
         const list = [];
+        let plain = ayahs.length === 1 && !(ayahs[0].omit || []).length;
         for (const [ai, a] of ayahs.entries()) {
-          const ws = await reference.words(a.surah, a.ayah);
-          ws.forEach((w, k) => list.push({ ai, k, g: list.length, w, last: k === ws.length - 1 && ai < ayahs.length - 1, omitted: (a.omit || []).includes(k) }));
+          const ws = await reference.words(a.surah, a.ayah), extra = ws.length - a.n;
+          // The reference counts the names of the opening letters (الٓمّٓ) as separate words; the mushaf writes
+          // them as its first word. Any other difference in the count is never guessed at.
+          if (extra < 0 || (extra > 0 && !(a.ayah === 1 || (a.surah === 42 && a.ayah === 2)))) return { skipped: `${a.surah}:${a.ayah} is counted in ${ws.length} words by the reference and ${a.n} by the mushaf.` };
+          const from = a.from ?? 1, to = a.to ?? a.n;
+          if (from !== 1 || to !== a.n) plain = false;
+          ws.forEach((w, k) => {
+            const m = Math.max(1, k + 1 - extra);
+            if (m >= from && m <= to) list.push({ ai, k, m, g: list.length, w, lastOfAyah: k === ws.length - 1, omitted: (a.omit || []).includes(m) });
+          });
         }
-        const wordCounts = ayahs.map((_, ai) => list.filter((x) => x.ai === ai).length);
         const session = model.session({ sampleRate: 16000, heads: HEADS, context });
         const report = (outcome) => {
           // Tell the SDK which ayahs this take was, so it runs no search of its own.
@@ -157,7 +166,7 @@ export async function createHarakat({ key, onProgress }) {
         }
         if (stops.size) { out = await judge({ ...base, ...(await usual(stops)) }); index(); }
 
-        const at = new Map(list.map((x) => [x.g, x]));
+        const at = new Map(list.map((x) => [x.g, x])), opening = said[0], final = said[said.length - 1];
         const beside = (g, d) => { const x = at.get(g + d); return x && x.omitted; };
         const ending = (s) => s.i + (s.window ? s.window.length : 1) - 1 === lastUnit.get(s.word);
         /** Places where more than one reading is correct, or the reading is not known well enough to judge. */
@@ -166,17 +175,19 @@ export async function createHarakat({ key, onProgress }) {
           if (stops.has(s.word) && (ending(s) || kind === "madd")) return true;        // the ending it stopped on
           if (stops.has(s.word - 1) && opens) return true;                              // the beginning it started again with
           if (breaths.has(s.word) && ending(s) && s.cls === "vowel_del") return true;   // a last vowel left unsaid before a short gap
-          if (x.last && !stops.has(s.word)) return true;                                // an ayah's last word read on into the next
+          if (x === final && !x.lastOfAyah && (ending(s) || kind === "madd")) return true;   // the stretch ended inside an ayah: the ending stopped on
+          if (x === opening && x.k > 0 && opens) return true;                           // and began inside one: the beginning started with
+          if (x.lastOfAyah && x !== final && !stops.has(s.word)) return true;           // an ayah's last word read on into the next
           if (x.k === 0 && x.ai > 0 && !stops.has(s.word - 1) && opens) return true;    // and the next ayah's first sound
           return beside(s.word, -1) || beside(s.word, 1);                               // next to a word that was left out
         };
         const flags = [];
-        const add = (s, cls, label) => { const x = at.get(s.word); flags.push({ ayah: x.ai, word: x.k, cls, label }); };
+        const add = (s, cls, label) => { const x = at.get(s.word), a = ayahs[x.ai]; flags.push({ surah: a.surah, ayah: a.ayah, word: x.m, cls, label }); };
         for (const s of out.sites) if (!unsure(s, "site")) add(s, s.cls, describe(s, name));
         for (const m of out.madd) if (!unsure(m, "madd")) add(m, "madd", `Madd on ${name(out.path[m.i - 1])}: held for about ${m.count} counts, the ayah has ${m.scoring.length > 1 ? m.scoring[0] + " to " + m.scoring[m.scoring.length - 1] : m.scoring[0]}`);
         for (const q of out.qalqalah) if (!unsure(q, "qalqalah")) add(q, "qalqalah", `Qalqalah on ${name(out.path[q.i])}: the bounce was not heard (this check is not validated yet)`);
         report(flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true });
-        return { flags, checked: out.checked, wordCounts, stops: stops.size };
+        return { flags, checked: out.checked, stops: stops.size };
       };
       const next = busy.then(run, run);      // one take at a time: a Model has one open Session
       busy = next.catch(() => {});
@@ -186,7 +197,7 @@ export async function createHarakat({ key, onProgress }) {
     return {
       canJudge, check,
       /** For development: the units built from the forms, to compare with the reference's own. */
-      _units: async (surah, ayah) => { const ws = await reference.words(surah, ayah); const l = ws.map((w, k) => ({ ai: 0, k, g: k, w, last: false, omitted: false })); return { built: unitsAsRead(l, new Set()), ref: await reference.units(surah, ayah) }; },
+      _units: async (surah, ayah) => { const ws = await reference.words(surah, ayah); const l = ws.map((w, k) => ({ ai: 0, k, m: k + 1, g: k, w, lastOfAyah: k === ws.length - 1, omitted: false })); return { built: unitsAsRead(l, new Set()), ref: await reference.units(surah, ayah) }; },
       model: { id: model.id, version: model.version, context, calibration: calibration ? calibration.sha256 : null },
       diagnose: () => client.diagnose(),
       /** For the live check and development: play a sample clip of the model and return the engine's raw input. */
