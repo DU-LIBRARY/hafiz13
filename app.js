@@ -28,7 +28,9 @@
     listenFull: store.get("listenFull", false),
     listenBleep: store.get("listenBleep", true),
     listenHarakat: store.get("listenHarakat", false),   // check harakat after each ayah with Quran Lab's model
-    harakatSet: store.get("harakatSet", "strict"),      // strict | balanced | sensitive  // sound a short bleep when a mistake is marked   // use the larger, more accurate listening model
+    harakatSet: store.get("harakatSet", "strict"),      // strict | balanced | sensitive, as the reciter chose
+    listenMadd: store.get("listenMadd", false),         // tajwid, optional: madd lengths
+    listenQalqalah: store.get("listenQalqalah", false), // tajwid, optional: qalqalah (not validated yet)  // sound a short bleep when a mistake is marked   // use the larger, more accurate listening model
   };
 
   let M = null;                 // { pages, surahs: [en, ar, tr, verses, startPage], juz: [startPage] }
@@ -439,7 +441,7 @@
   // ---------- dialogs ----------
   const contents = $("#contents"), settings = $("#settings"), find = $("#find");
   document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
-  [contents, settings, find, $("#listen-intro")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+  [contents, settings, find, $("#listen-intro"), $("#hk-choose")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
 
   let tab = "surah";
   $("#btn-contents").addEventListener("click", () => { $("#search").value = ""; renderList(); contents.showModal(); scrollToCurrent(); });
@@ -456,7 +458,9 @@
     $("#opt-bleep").checked = state.listenBleep;
     $("#opt-harakat").checked = state.listenHarakat;
     settings.querySelector(`input[name="hkset"][value="${state.harakatSet}"]`).checked = true;
-    $("#hkset-seg").hidden = !state.listenHarakat;
+    $("#opt-madd").checked = state.listenMadd;
+    $("#opt-qalqalah").checked = state.listenQalqalah;
+    showHarakatOptions();
     settings.showModal();
   });
   document.querySelectorAll(".tabs button").forEach((b) => b.addEventListener("click", () => {
@@ -658,13 +662,35 @@
     if (e.target.id === "opt-margins") { state.margins = e.target.checked; store.set("margins", state.margins); rerenderAll(); }
     if (e.target.id === "opt-fill") { state.fill = e.target.checked; store.set("fill", state.fill); refitAll(); }
     if (e.target.id === "opt-ink") { inkState.show = e.target.checked; store.set("inkShow", inkState.show); document.body.classList.toggle("ink-hidden", !inkState.show); }
-    if (e.target.id === "opt-harakat") { state.listenHarakat = e.target.checked; store.set("listenHarakat", state.listenHarakat); $("#hkset-seg").hidden = !state.listenHarakat; }
-    if (e.target.name === "hkset") { state.harakatSet = e.target.value; store.set("harakatSet", state.harakatSet); }
+    if (e.target.id === "opt-harakat") {
+      state.listenHarakat = e.target.checked; store.set("listenHarakat", state.listenHarakat);
+      showHarakatOptions();
+      // How much it marks is the reciter's own choice: asked the first time, before anything is marked.
+      if (state.listenHarakat && !store.get("harakatChosen", false)) $("#hk-choose").showModal();
+    }
+    if (e.target.name === "hkset") { state.harakatSet = e.target.value; store.set("harakatSet", state.harakatSet); store.set("harakatChosen", true); }
+    if (e.target.id === "opt-madd") { state.listenMadd = e.target.checked; store.set("listenMadd", state.listenMadd); }
+    if (e.target.id === "opt-qalqalah") { state.listenQalqalah = e.target.checked; store.set("listenQalqalah", state.listenQalqalah); }
     if (e.target.id === "opt-bleep") { state.listenBleep = e.target.checked; store.set("listenBleep", state.listenBleep); }
     if (e.target.id === "opt-full") { state.listenFull = e.target.checked; store.set("listenFull", state.listenFull); }
     if (e.target.id === "opt-pron") { state.listenPron = e.target.checked; store.set("listenPron", state.listenPron); }
     if (e.target.id === "opt-edgetap") { state.edgeTap = e.target.checked; store.set("edgeTap", state.edgeTap); }
     if (e.target.id === "opt-spread") { state.spreadPref = e.target.checked; store.set("spread", state.spreadPref); buildSlots(); }
+  });
+  function showHarakatOptions() {
+    for (const id of ["hkset-seg", "row-madd", "row-qalqalah"]) $("#" + id).hidden = !state.listenHarakat;
+  }
+  // The first-time choice of how much the ḥarakāt check marks. Closing it without choosing turns the check off again.
+  const hkChoose = $("#hk-choose");
+  hkChoose.querySelectorAll("[data-set]").forEach((b) => b.addEventListener("click", () => {
+    state.harakatSet = b.dataset.set; store.set("harakatSet", state.harakatSet); store.set("harakatChosen", true);
+    settings.querySelector(`input[name="hkset"][value="${state.harakatSet}"]`).checked = true;
+    hkChoose.close();
+  }));
+  hkChoose.addEventListener("close", () => {
+    if (store.get("harakatChosen", false)) return;
+    state.listenHarakat = false; store.set("listenHarakat", false);
+    $("#opt-harakat").checked = false; showHarakatOptions();
   });
   function applyTheme(t) {
     state.theme = t; store.set("theme", t);
@@ -1006,9 +1032,6 @@
     return ["pron", "Pronunciation"];
   }
 
-  // Vowels and letters inside a word are always checked. The tajwid checks are a setting: after one
-  // real mistake they can leave a trail of wrong marks on the words that follow.
-  const SOUND_CHECKS = ["short_vowel", "long_vowel", "vowel_length", ...Object.keys(LETTERS).map((l) => "consonant_" + l)];
   /** A word's place in the mushaf as one number, for comparing which of two words comes first. */
   function wordOrder(k) {
     const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a);
@@ -1266,9 +1289,10 @@
       // Telling the engine where the reciter is about to begin lets it follow from the first words
       // (about two seconds, against up to twenty when it must search the whole Quran) and report a
       // missed word as soon as it is passed. It still follows a reciter who goes anywhere else.
-      // With the ḥarakāt check on, vowels and letters are judged by it after each ayah, so the
-      // word-follower's own, rougher check of them is left off.
-      const policy = { pronunciation: state.listenPron ? true : state.listenHarakat ? false : { classes: SOUND_CHECKS } };
+      // The word-follower marks wrong, missed, extra and skipped words. Its own check of sounds is
+      // optional: it put marks on correctly recited words in testing. Vowels and letters are judged by
+      // the ḥarakāt check after each ayah.
+      const policy = { pronunciation: state.listenPron };
       const passage = openPassage();
       try { session = passage ? tilawa.startMemorization(passage, policy) : tilawa.startFreeRecitation(policy); }
       catch (err) { if (!(err instanceof RangeError)) throw err; session = tilawa.startFreeRecitation(policy); }
@@ -1352,7 +1376,7 @@
   const hk = {
     api: null, loading: null,   // the checker, and the promise of it while the model loads
     buf: [],                    // the microphone's audio as the engine hears it: [{ t (ms), pcm (16 kHz) }]
-    ayah: null,                 // the ayah being recited: { s, a, n, maxW, fromStart, startCut }
+    run: null,                  // the stretch being recited: { fromStart, startCut, ayahs: [{ s, a, n, maxW }] }
     jobs: 0, note: "",
     live: false,
   };
@@ -1360,7 +1384,7 @@
 
   // Why an ayah was or was not checked, for anyone looking at the console.
   const hkLog = (...a) => console.debug("harakat:", ...a);
-  function resetHarakat() { hk.buf = []; hk.ayah = null; hk.note = ""; hk.live = false; }
+  function resetHarakat() { hk.buf = []; hk.run = null; hk.note = ""; hk.live = false; }
 
   function harakatKey() {
     // The web key is public by design and works only from this site's address. A local copy of the
@@ -1443,54 +1467,73 @@
   /** Called for every word the reciter is followed onto, with the time its sound began. */
   function trackAyah(k, t, runStart) {
     if (!hk.live) return;
-    const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a), cur = hk.ayah;
+    const [s, a, w] = k.split(":").map(Number), v = verseIndex.get(s + ":" + a), run = hk.run, cur = run && run.ayahs[run.ayahs.length - 1];
     if (!v) return;
     if (cur && cur.s === s && cur.a === a) { cur.maxW = Math.max(cur.maxW, w); return; }
-    const next = { s, a, n: v.wp.length, maxW: w, fromStart: false, startCut: 0 };
+    const next = { s, a, n: v.wp.length, maxW: w };
     if (cur) {
-      // Moving on to the next ayah: the pause between them ends the one and starts the other.
+      // Moving on to the next ayah. A pause between them ends one stretch and starts the next; with no
+      // pause the two are read as one stretch, up to three ayahs of one surah.
       const after = verses[verseIndex.get(cur.s + ":" + cur.a).i + 1];
       const inOrder = after && after.s === s && after.a === a && w <= 2;
       const cut = inOrder ? pauseBefore(t) : null;
-      if (cut !== null) { checkAyah(cur, cut); next.fromStart = true; next.startCut = cut; }
-      else hkLog(`${cur.s}:${cur.a} left unchecked:`, inOrder ? "no pause before the next ayah" : `the reciter moved to ${k}`);
-    } else if (runStart === `${s}:${a}:1` || w === 1) {
-      // The first ayah of this recitation, followed from its first word: it starts where the audio does.
-      next.fromStart = true; next.startCut = hk.buf.length ? hk.buf[0].t : 0;
+      if (cut !== null) { checkRun(run, cut); hk.run = { fromStart: true, startCut: cut, ayahs: [next] }; return; }
+      if (inOrder && run.fromStart && cur.s === s && run.ayahs.length < 3) { run.ayahs.push(next); return; }
+      hkLog(`${cur.s}:${cur.a} left unchecked:`, inOrder ? "too many ayahs read without a pause" : `the reciter moved to ${k}`);
+      hk.run = { fromStart: false, startCut: 0, ayahs: [next] };
+      return;
     }
-    hk.ayah = next;
+    // The first ayah of this recitation: followed from its first word, it starts where the audio does.
+    const fromStart = runStart === `${s}:${a}:1` || w === 1;
+    hk.run = { fromStart, startCut: hk.buf.length ? hk.buf[0].t : 0, ayahs: [next] };
   }
 
-  /** When listening stops on the last word of an ayah, that ayah is checked too. */
+  /** When listening stops on the last word of an ayah, that stretch is checked too. */
   function endHarakat() {
-    const cur = hk.ayah;
-    hk.ayah = null; hk.live = false;
-    if (cur) checkAyah(cur, audioEnd());
+    const run = hk.run;
+    hk.run = null; hk.live = false;
+    if (run) checkRun(run, audioEnd());
   }
 
-  function checkAyah(rec, endCut, settled) {
-    const prefix = `${rec.s}:${rec.a}:`;
-    if (!rec.fromStart || rec.maxW !== rec.n) {                        // not recited whole, from its start to its end
-      hkLog(prefix.slice(0, -1), "left unchecked:", rec.fromStart ? `followed to word ${rec.maxW} of ${rec.n}` : "not followed from its first word");
+  /** Check a stretch of one to three ayahs, recited from the first word of the first to a stop after the last. */
+  function checkRun(run, endCut, settled) {
+    const name = run.ayahs.map((r) => `${r.s}:${r.a}`).join("+");
+    const short = run.ayahs.find((r) => r.maxW !== r.n);
+    if (!run.fromStart || short) {
+      hkLog(name, "left unchecked:", short ? `${short.s}:${short.a} was followed to word ${short.maxW} of ${short.n}` : "not followed from its first word");
       return;
     }
-    const samples = rec.samples || audioBetween(rec.startCut, endCut);
-    if (samples.length < 16000 * 0.8 || samples.length > 16000 * 200) return;
-    // A missed, skipped or extra word means the sounds will not line up with the ayah, so it is left
-    // unchecked. (A word marked wrong still lines up: the check can then say what was heard in it.)
-    // Such a mark may still be withdrawn in the next moments: keep the audio and look once more.
-    for (const [k, m] of listen.marks) if (k.startsWith(prefix) && m.cls !== "pron" && m.kind !== "wrong_word") {
-      if (!settled) { rec.samples = samples; setTimeout(() => checkAyah(rec, endCut, true), 4000); }
-      else hkLog(prefix.slice(0, -1), "left unchecked: it has a missed, skipped or extra word");
-      return;
+    const samples = run.samples || audioBetween(run.startCut, endCut);
+    if (samples.length < 16000 * 0.8 || samples.length > 16000 * 200) { hkLog(name, "left unchecked: too short or too long"); return; }
+    // A skipped passage or an extra word means the sounds will not line up, so the stretch is left
+    // unchecked. A word marked wrong still lines up, and a word left out is simply left out of what is
+    // expected. A mark still being weighed may be withdrawn in a moment: keep the audio and look once more.
+    const ayahs = [];
+    for (const r of run.ayahs) {
+      const prefix = `${r.s}:${r.a}:`, omit = [];
+      for (const [k, m] of listen.marks) {
+        if (!k.startsWith(prefix) || m.cls === "pron" || m.kind === "wrong_word") continue;
+        if (m.kind === "omitted_word" && settled) { omit.push(+k.slice(prefix.length) - 1); continue; }
+        if (!settled) { run.samples = samples; setTimeout(() => checkRun(run, endCut, true), 4000); }
+        else hkLog(name, "left unchecked: it has a skipped passage or an extra word");
+        return;
+      }
+      ayahs.push({ surah: r.s, ayah: r.a, omit });
     }
     hk.jobs++;
     if (hk.api) { hk.note = "checking ḥarakāt"; updateListenBar(); }
-    loadHarakat().then((api) => api && api.canJudge && api.check({ surah: rec.s, ayah: rec.a, samples, set: state.harakatSet })).then((r) => {
-      hkLog(prefix.slice(0, -1), r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked` : r && r.skipped || "not checked");
-      if (!r || !r.flags || r.wordCount !== rec.n) return;             // words counted differently: never guess which word
+    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, samples, set: state.harakatSet, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
+      hkLog(name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked` : r && r.skipped || "not checked");
+      if (!r || !r.flags) return;
       const perWord = new Map();
-      for (const f of r.flags) { const key = wordAlias.get(prefix + (f.word + 1)) || prefix + (f.word + 1); perWord.set(key, [...(perWord.get(key) || []), f]); }
+      for (const f of r.flags) {
+        const rec = run.ayahs[f.ayah], extra = r.wordCounts[f.ayah] - rec.n;
+        // The reference counts the names of the opening letters (الٓمّٓ) as separate words; the mushaf writes
+        // them as its first word. Any other difference in the count is never guessed at.
+        if (extra < 0 || (extra > 0 && !(rec.a === 1 || (rec.s === 42 && rec.a === 2)))) continue;
+        const word = Math.max(1, f.word + 1 - extra), raw = `${rec.s}:${rec.a}:${word}`, key = wordAlias.get(raw) || raw;
+        perWord.set(key, [...(perWord.get(key) || []), f]);
+      }
       for (const [key, fs] of perWord) {
         const had = listen.marks.get(key);
         if (had && had.cls !== "pron") {
@@ -1505,7 +1548,6 @@
       updateListenBar();
     });
   }
-
 
   // ---------- install (Android: one-tap install; in-app browsers can't install, so send people to Chrome) ----------
   const ua = navigator.userAgent;

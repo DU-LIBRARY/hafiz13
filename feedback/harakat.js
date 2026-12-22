@@ -6,6 +6,8 @@
  *
  * Read https://sdk.quranlab.ai/skills/quranlab-sdk/ref/engine.md before changing how anything is judged.
  */
+import { cost } from "./engine.js";
+
 const LOADER = "https://web.quranlab.ai/4/loader.js";
 const HEADS = ["log_probs", "inter1_log_probs", "timing_log_probs", "attr_qalqalah", "gem"];
 const BAR = 1;
@@ -13,7 +15,7 @@ const BAR = 1;
 // are not stops: the closure of a doubled or heavy letter at the start of a word is silent for a third of a second.
 const PAUSE_FRAMES = 25;
 const BREATH_FRAMES = 10;           // a fifth of a second: perhaps a short stop, where dropping the last vowel is correct
-const MAX_COST = 6e6;               // frames x states: beyond this an ayah is too long to judge on a phone
+const MAX_COST = 3e6;               // frames x states kept: beyond this a stretch is too long to judge on a phone
 
 const VOWELS = { a: "fatḥah (ـَ)", i: "kasrah (ـِ)", u: "ḍammah (ـُ)", aa: "long ā", ii: "long ī", uu: "long ū" };
 
@@ -67,28 +69,56 @@ export async function createHarakat({ key, onProgress }) {
     worker.onerror = (e) => { for (const w of waiting.values()) w.rej(new Error(e.message || "The feedback engine stopped.")); waiting.clear(); };
     const judge = (job) => new Promise((res, rej) => { const id = ++seq; waiting.set(id, { res, rej }); worker.postMessage({ id, job }); });
 
-    /** The ayah's units as it was read: a word before a stop in its stopping form, a word after one in its starting form. */
-    function unitsWithStops(wordsRef, stopAfter) {
-      const units = [], words = [];
-      wordsRef.forEach((w, k) => {
-        const last = k === wordsRef.length - 1, start = k === 0 || stopAfter.has(k - 1) ? "ibtida" : "wasl", end = last || stopAfter.has(k) ? "waqf" : "wasl";
-        const form = w.forms.find((f) => !f.crossAyah && f.wajh == null && f.start === start && f.end === end && (end === "wasl" || f.mode === "sukun"));
-        if (k) { units.push(BAR); words.push(k - 1); }
-        for (const u of form ? form.units : w.units) { units.push(u); words.push(k); }
+    /**
+     * The units of a stretch of recitation as it was read, built from the forms the reference lists for
+     * each word: a word before a stop in its stopping form, a word after one in its starting form, and the
+     * words on each side of two ayahs read without a stop in their joined forms. A word the reciter left
+     * out is left out. `list` is every word of the stretch in order; `stops` holds the words a stop follows.
+     */
+    function unitsAsRead(list, stops) {
+      const said = list.filter((x) => !x.omitted), units = [], words = [], lengthening = [];
+      let path = 0;
+      said.forEach((x, n) => {
+        const before = said[n - 1], after = said[n + 1];
+        const start = !before || stops.has(before.g) ? "ibtida" : "wasl", end = !after || stops.has(x.g) ? "waqf" : "wasl";
+        // Read on across the ayah's boundary: the first word of an ayah from the one before, the last into the next.
+        const cross = (start === "wasl" && x.k === 0) || (end === "wasl" && x.last);
+        const form = x.w.forms.find((f) => f.wajh == null && f.crossAyah === cross && f.start === start && f.end === end && (end === "wasl" || f.mode === "sukun"));
+        const u = form ? form.units : x.w.units;
+        if (n) { units.push(BAR); words.push(before.g); }
+        // The lengthening entries belong to the word's usual reading: they are kept only where that is what was read.
+        const usual = u.length === x.w.units.length && u.every((v, i) => v === x.w.units[i]);
+        if (usual) for (const m of x.w.madd) if (m.maddLetter && m.maddClass !== "consonant_length") lengthening.push({ unit: path + m.unit, class: m.maddClass, scoring: m.accepted });
+        for (const v of u) { units.push(v); words.push(x.g); }
+        path += u.length;
       });
-      return { units, words };
+      return { units, words, lengthening };
     }
 
     let busy = Promise.resolve();
     /**
-     * Check one ayah. `samples` is the whole ayah at 16 kHz, from its first word to its stop.
-     * Resolves with { flags: [{ word, cls, label }], checked } or { skipped: reason }.
+     * Check a stretch of recitation: one ayah from its first word to its stop, or up to a few ayahs read
+     * one into the next. `ayahs` is [{ surah, ayah, omit: [words left out, from 0] }] in order, and
+     * `samples` their audio at 16 kHz. `madd` and `qalqalah` add those two checks.
+     * Resolves with { flags: [{ ayah (its place in `ayahs`), word, cls, label }], wordCounts } or { skipped }.
      */
-    function check({ surah, ayah, samples, set = "strict" }) {
+    function check({ ayahs, samples, set = "strict", madd = false, qalqalah = false }) {
       const run = async () => {
         if (!canJudge) return { skipped: "This model build has no calibration, so nothing is judged." };
-        const ref = await reference.units(surah, ayah);
+        const plain = ayahs.length === 1 && !(ayahs[0].omit || []).length;
+        // Every word of the stretch, with its place: g counts through the whole stretch.
+        const list = [];
+        for (const [ai, a] of ayahs.entries()) {
+          const ws = await reference.words(a.surah, a.ayah);
+          ws.forEach((w, k) => list.push({ ai, k, g: list.length, w, last: k === ws.length - 1 && ai < ayahs.length - 1, omitted: (a.omit || []).includes(k) }));
+        }
+        const wordCounts = ayahs.map((_, ai) => list.filter((x) => x.ai === ai).length);
         const session = model.session({ sampleRate: 16000, heads: HEADS, context });
+        const report = (outcome) => {
+          // Tell the SDK which ayahs this take was, so it runs no search of its own.
+          const same = ayahs.every((a) => a.surah === ayahs[0].surah);
+          session.reportRecited(ayahs[0].surah, ayahs[0].ayah, same ? ayahs[ayahs.length - 1].ayah : ayahs[0].ayah, outcome ? { outcome } : undefined);
+        };
         let heads;
         try {
           session.push(samples);
@@ -96,36 +126,57 @@ export async function createHarakat({ key, onProgress }) {
           heads = {};
           for (const n of HEADS) { const x = h.get(n); if (!x) return { skipped: "The model did not give " + n + "." }; heads[n] = { frames: x.frames, classes: x.classes, values: x.values }; }
         } catch (err) { try { await session.cancel(); } catch { /* already ended */ } throw err; }
-        const unitCount = ref.units.filter((u) => u !== BAR).length;
-        if (heads.log_probs.frames * (2 * unitCount + 1) > MAX_COST) { session.reportRecited(surah, ayah, ayah); return { skipped: "This ayah is too long to check on this device." }; }
 
-        const job = { heads, calibration: calibration.json, context, units: ref.units, words: ref.words, set };
-        let out = await judge(job);
-        // Where the reciter stopped inside the ayah, the words on each side are read in their stopping and
-        // starting forms, which the reference lists: judge that reading, as the fit read the closest correct one.
-        const stops = new Set(), breaths = new Set(), lastOfWord = new Map(), firstOfWord = new Map();
-        out.path_word.forEach((w, i) => { if (!firstOfWord.has(w)) firstOfWord.set(w, i); lastOfWord.set(w, i); });
-        for (let w = 0; w + 1 < ref.wordCount; w++) {
-          const a = out.spans[lastOfWord.get(w)], b = out.spans[firstOfWord.get(w + 1)];
+        // One ayah recited whole is judged on the reference's own units; anything else on the forms as read.
+        const usual = async (stops) => {
+          if (plain && !stops.size) {
+            const ref = await reference.units(ayahs[0].surah, ayahs[0].ayah), built = unitsAsRead(list, stops);
+            // The lengthening entries are placed by the built reading: used only where it is the reference's own.
+            const agree = built.units.length === ref.units.length && built.units.every((u, i) => u === ref.units[i]);
+            return { units: ref.units, words: ref.words, lengthening: madd && agree ? built.lengthening : [] };
+          }
+          const r = unitsAsRead(list, stops);
+          return madd ? r : { ...r, lengthening: [] };
+        };
+        const base = { heads, calibration: calibration.json, context, set, optIn: qalqalah ? ["qalqalah"] : [] };
+        const first = await usual(new Set());
+        const unitCount = first.units.filter((u) => u !== BAR).length;
+        if (cost(heads.log_probs.frames, unitCount) > MAX_COST) { report(); return { skipped: "This is too long to check on this device." }; }
+        let out = await judge({ ...base, ...first });
+
+        // Where the reciter stopped, or may have: read from how long the gap between two words was.
+        const stops = new Set(), breaths = new Set(), lastUnit = new Map(), firstUnit = new Map();
+        const index = () => { lastUnit.clear(); firstUnit.clear(); out.path_word.forEach((w, i) => { if (!firstUnit.has(w)) firstUnit.set(w, i); lastUnit.set(w, i); }); };
+        index();
+        const said = list.filter((x) => !x.omitted);
+        for (let n = 0; n + 1 < said.length; n++) {
+          const a = out.spans[lastUnit.get(said[n].g)], b = out.spans[firstUnit.get(said[n + 1].g)];
           if (!a || !b) continue;
-          if (b[1] - a[2] >= PAUSE_FRAMES) stops.add(w);
-          else if (b[1] - a[2] >= BREATH_FRAMES) breaths.add(w);
+          if (b[1] - a[2] >= PAUSE_FRAMES) stops.add(said[n].g);
+          else if (b[1] - a[2] >= BREATH_FRAMES) breaths.add(said[n].g);
         }
-        if (stops.size) {
-          const wordsRef = await reference.words(surah, ayah);
-          out = await judge({ ...job, ...unitsWithStops(wordsRef, stops) });
-        }
-        // Around a stop more than one reading is correct, so a word is not flagged at the ending it stopped
-        // on, nor the next word at the beginning it started again with.
-        const lastUnit = new Map(), firstUnit = new Map();
-        out.path_word.forEach((w, i) => { if (!firstUnit.has(w)) firstUnit.set(w, i); lastUnit.set(w, i); });
-        const ending = (s) => s.i + s.window.length - 1 === lastUnit.get(s.word);
-        const atStop = (s) => (stops.has(s.word) && ending(s)) || (stops.has(s.word - 1) && s.i === firstUnit.get(s.word))
-          || (breaths.has(s.word) && ending(s) && s.cls === "vowel_del");   // a last vowel left unsaid before a short gap
-        const flags = out.sites.filter((s) => !atStop(s)).map((s) => ({ word: s.word, cls: s.cls, label: describe(s, name) }));
-        // Tell the SDK which ayah this take was, with the app's own judgement, so it runs no search of its own.
-        session.reportRecited(surah, ayah, ayah, { outcome: flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true } });
-        return { flags, checked: out.checked, wordCount: ref.wordCount, stops: stops.size };
+        if (stops.size) { out = await judge({ ...base, ...(await usual(stops)) }); index(); }
+
+        const at = new Map(list.map((x) => [x.g, x]));
+        const beside = (g, d) => { const x = at.get(g + d); return x && x.omitted; };
+        const ending = (s) => s.i + (s.window ? s.window.length : 1) - 1 === lastUnit.get(s.word);
+        /** Places where more than one reading is correct, or the reading is not known well enough to judge. */
+        const unsure = (s, kind) => {
+          const x = at.get(s.word), opens = s.i === firstUnit.get(s.word);
+          if (stops.has(s.word) && (ending(s) || kind === "madd")) return true;        // the ending it stopped on
+          if (stops.has(s.word - 1) && opens) return true;                              // the beginning it started again with
+          if (breaths.has(s.word) && ending(s) && s.cls === "vowel_del") return true;   // a last vowel left unsaid before a short gap
+          if (x.last && !stops.has(s.word)) return true;                                // an ayah's last word read on into the next
+          if (x.k === 0 && x.ai > 0 && !stops.has(s.word - 1) && opens) return true;    // and the next ayah's first sound
+          return beside(s.word, -1) || beside(s.word, 1);                               // next to a word that was left out
+        };
+        const flags = [];
+        const add = (s, cls, label) => { const x = at.get(s.word); flags.push({ ayah: x.ai, word: x.k, cls, label }); };
+        for (const s of out.sites) if (!unsure(s, "site")) add(s, s.cls, describe(s, name));
+        for (const m of out.madd) if (!unsure(m, "madd")) add(m, "madd", `Madd on ${name(out.path[m.i - 1])}: held for about ${m.count} counts, the ayah has ${m.scoring.length > 1 ? m.scoring[0] + " to " + m.scoring[m.scoring.length - 1] : m.scoring[0]}`);
+        for (const q of out.qalqalah) if (!unsure(q, "qalqalah")) add(q, "qalqalah", `Qalqalah on ${name(out.path[q.i])}: the bounce was not heard (this check is not validated yet)`);
+        report(flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true });
+        return { flags, checked: out.checked, wordCounts, stops: stops.size };
       };
       const next = busy.then(run, run);      // one take at a time: a Model has one open Session
       busy = next.catch(() => {});
@@ -134,7 +185,8 @@ export async function createHarakat({ key, onProgress }) {
 
     return {
       canJudge, check,
-      wordCount: async (surah, ayah) => (await reference.units(surah, ayah)).wordCount,
+      /** For development: the units built from the forms, to compare with the reference's own. */
+      _units: async (surah, ayah) => { const ws = await reference.words(surah, ayah); const l = ws.map((w, k) => ({ ai: 0, k, g: k, w, last: false, omitted: false })); return { built: unitsAsRead(l, new Set()), ref: await reference.units(surah, ayah) }; },
       model: { id: model.id, version: model.version, context, calibration: calibration ? calibration.sha256 : null },
       diagnose: () => client.diagnose(),
       /** For the live check and development: play a sample clip of the model and return the engine's raw input. */

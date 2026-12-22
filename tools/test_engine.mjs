@@ -10,7 +10,7 @@ const dir = new URL("../feedback/vectors/", import.meta.url);
 // The vector files, by calibration, with the SHA-256 the index at sdk.quranlab.ai/engine-vectors/index.json gives.
 const KNOWN = { "747b7b4cff040efbd46b2ef709f9344c35771b109a4ca1bee1e52b65a5bd991c": "b4a4f6b9b78cfd11d91009ef5f953de97adba03f8f4eae6c1860ba2d337199a2" };
 
-let failures = 0, checked = 0;
+let failures = 0, checked = 0, worstBand = 0;
 const fail = (id, what) => { failures++; if (failures <= 40) console.log("FAIL", id, what); };
 const near = (id, what, got, want, tol) => {
   checked++;
@@ -97,6 +97,17 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
     same(c.id, "gemination count", out.gemination.length, c.gemination.length);
     c.gemination.forEach((want, n) => { const got = out.gemination[n]; if (!got) return; same(c.id, `gemination ${n} i`, got.i, want.i); near(c.id, `gemination ${n} p_held`, got.p_held, want.p_held, tol.probability); same(c.id, `gemination ${n} flagged`, got.flagged, want.flagged); });
 
+    // A long ayah is computed in a band of states around the best path. Forced here on a short take, at
+    // a sixth of the width the engine uses, it must change no flag and no value by more than the tolerance.
+    if (c.heads) {
+      const narrow = judge({ heads, calibration, context: c.context, units: c.input.units, words: c.input.words, lengthening: c.input.lengthening, geminate: c.input.geminate, optIn: c.opt_in || [], sets: vec.presets, band: 16 });
+      out.sites.forEach((site, n) => {
+        for (const [cls, g] of Object.entries(site.classes)) { const d = Math.abs(narrow.sites[n].classes[cls].fused - g.fused); worstBand = Math.max(worstBand, d); near(c.id, `band, site ${n} ${cls}`, narrow.sites[n].classes[cls].fused, g.fused, tol.llr); }
+        same(c.id, `band, site ${n} flags`, narrow.sites[n].site_class, site.site_class);
+      });
+      out.words.forEach((w, n) => near(c.id, `band, word ${n}`, narrow.words[n].fused, w.fused, tol.llr));
+    }
+
     // The fast likelihood of an alternative must equal a plain full forward of the changed sequence.
     if (c.heads) {
       for (const s of out.sites.slice(0, 6)) for (const [cls, g] of Object.entries(s.classes)) {
@@ -109,5 +120,6 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
   }
   console.log(`${file.slice(0, 12)}…: ${cases} cases with heads`);
 }
+console.log(`a band of 16 states each side moved a value by at most ${worstBand.toExponential(1)} nats`);
 console.log(failures ? `${failures} FAILED of ${checked} checks` : `all ${checked} checks pass`);
 process.exit(failures ? 1 : 0);

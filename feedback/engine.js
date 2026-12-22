@@ -31,79 +31,122 @@ function rows(head, foldBar) {
   return { y, T, C };
 }
 
+// A long ayah is computed in a band: per frame, only the states near the best path are kept. A short
+// one (every vector case among them) keeps every state, which is exact.
+const BAND_ABOVE = 400000;   // frames x states
+const BAND_HALF = 96;        // states kept on each side of the best path: about 48 units, many seconds of recitation
+
+/** The best path's state at every frame, to centre the band on. */
+function bestStates(h, P, S) {
+  const { y, T, C } = h, lab = (j) => (j & 1 ? P[(j - 1) >> 1] : BLANK);
+  const back = new Int8Array(T * S);
+  let prev = new Float64Array(S).fill(NEG), cur = new Float64Array(S);
+  prev[0] = y[BLANK];
+  if (S > 1) prev[1] = y[P[0]];
+  for (let t = 1; t < T; t++) {
+    const r = t * C;
+    for (let j = 0; j < S; j++) {
+      let v = prev[j], from = 0;
+      if (j > 0 && prev[j - 1] > v) { v = prev[j - 1]; from = 1; }
+      if ((j & 1) && j > 1 && P[(j - 1) >> 1] !== P[(j - 3) >> 1] && prev[j - 2] > v) { v = prev[j - 2]; from = 2; }
+      cur[j] = v === NEG ? NEG : v + y[r + lab(j)];
+      back[t * S + j] = from;
+    }
+    const swap = prev; prev = cur; cur = swap;
+  }
+  const at = new Int32Array(T);
+  let j = S > 1 && prev[S - 2] > prev[S - 1] ? S - 2 : S - 1;
+  for (let t = T - 1; t >= 0; t--) { at[t] = j; j -= back[t * S + j]; }
+  return at;
+}
+
 /**
- * The CTC forward and backward variables of the path P on one head: alpha[t][j] is the likelihood of the
- * first t + 1 frames ending in state j, beta[t][j] that of the frames after t starting from state j.
+ * The CTC forward and backward variables of the path P on one head: alpha(t, j) is the likelihood of the
+ * first t + 1 frames ending in state j, beta(t, j) that of the frames after t starting from state j.
  * States: blank, unit 0, blank, unit 1, ..., blank (2U + 1 of them).
  */
-function tables(h, P) {
+function tables(h, P, centre, half = BAND_HALF) {
   const { y, T, C } = h, U = P.length, S = 2 * U + 1;
-  const alpha = new Float64Array(T * S).fill(NEG), beta = new Float64Array(T * S).fill(NEG);
+  const banded = !!centre, W = banded ? Math.min(S, 2 * half + 1) : S;
+  const lo = new Int32Array(T);
+  if (banded) for (let t = 0; t < T; t++) lo[t] = Math.min(Math.max(centre[t] - half, 0), S - W);
+  const av = new Float64Array(T * W).fill(NEG), bv = new Float64Array(T * W).fill(NEG);
+  const alpha = (t, j) => { const k = j - lo[t]; return k < 0 || k >= W ? NEG : av[t * W + k]; };
+  const beta = (t, j) => { const k = j - lo[t]; return k < 0 || k >= W ? NEG : bv[t * W + k]; };
   const lab = (j) => (j & 1 ? P[(j - 1) >> 1] : BLANK);
-  alpha[0] = y[BLANK];
-  if (U) alpha[1] = y[P[0]];
-  for (let t = 1; t < T; t++) {
-    const a = (t - 1) * S, b = t * S, r = t * C;
-    for (let j = 0; j < S; j++) {
-      let v = alpha[a + j];
-      if (j > 0) v = logadd(v, alpha[a + j - 1]);
-      if ((j & 1) && j > 1 && P[(j - 1) >> 1] !== P[(j - 3) >> 1]) v = logadd(v, alpha[a + j - 2]);
-      alpha[b + j] = v === NEG ? NEG : v + y[r + lab(j)];
+  if (T) {
+    if (lo[0] === 0) { av[0] = y[BLANK]; if (U && W > 1) av[1] = y[P[0]]; }
+    for (let t = 1; t < T; t++) {
+      const r = t * C, base = t * W - lo[t];
+      for (let j = lo[t]; j < lo[t] + W; j++) {
+        let v = alpha(t - 1, j);
+        if (j > 0) v = logadd(v, alpha(t - 1, j - 1));
+        if ((j & 1) && j > 1 && P[(j - 1) >> 1] !== P[(j - 3) >> 1]) v = logadd(v, alpha(t - 1, j - 2));
+        av[base + j] = v === NEG ? NEG : v + y[r + lab(j)];
+      }
+    }
+    const end = (T - 1) * W - lo[T - 1];
+    if (S - 1 - lo[T - 1] < W) bv[end + S - 1] = 0;
+    if (U && S - 2 >= lo[T - 1]) bv[end + S - 2] = 0;
+    for (let t = T - 2; t >= 0; t--) {
+      const r = (t + 1) * C, base = t * W - lo[t];
+      for (let j = lo[t]; j < lo[t] + W; j++) {
+        let v = beta(t + 1, j) + y[r + lab(j)];
+        if (j + 1 < S) v = logadd(v, beta(t + 1, j + 1) + y[r + lab(j + 1)]);
+        if ((j & 1) && j + 2 < S && P[(j - 1) >> 1] !== P[(j + 1) >> 1]) v = logadd(v, beta(t + 1, j + 2) + y[r + lab(j + 2)]);
+        bv[base + j] = v;
+      }
     }
   }
-  beta[(T - 1) * S + S - 1] = 0;
-  if (U) beta[(T - 1) * S + S - 2] = 0;
-  for (let t = T - 2; t >= 0; t--) {
-    const a = t * S, b = (t + 1) * S, r = (t + 1) * C;
-    for (let j = 0; j < S; j++) {
-      let v = beta[b + j] + y[r + lab(j)];
-      if (j + 1 < S) v = logadd(v, beta[b + j + 1] + y[r + lab(j + 1)]);
-      if ((j & 1) && j + 2 < S && P[(j - 1) >> 1] !== P[(j + 1) >> 1]) v = logadd(v, beta[b + j + 2] + y[r + lab(j + 2)]);
-      beta[a + j] = v;
-    }
-  }
-  const ll = T ? logadd(alpha[(T - 1) * S + S - 1], U ? alpha[(T - 1) * S + S - 2] : NEG) : NEG;
-  return { ...h, P, U, S, alpha, beta, ll };
+  // The frames at which each state is inside the band: an alternative is computed over its own frames only.
+  const first = new Int32Array(S).fill(T), last = new Int32Array(S).fill(-1);
+  for (let t = 0; t < T; t++) for (let j = lo[t]; j < lo[t] + W; j++) { if (first[j] > t) first[j] = t; last[j] = t; }
+  const ll = T ? logadd(alpha(T - 1, S - 1), U ? alpha(T - 1, S - 2) : NEG) : NEG;
+  return { ...h, P, U, S, alpha, beta, first, last, ll };
 }
 
 /**
  * The likelihood of P with its units s..e-1 replaced by W. Only the window changes, so this joins P's
- * forward variables before it, a short forward over W on every frame, and P's backward variables after it.
- * Exact: tools/test_engine.mjs checks it against a full forward.
+ * forward variables before it, a short forward over W, and P's backward variables after it.
+ * Exact when every state is kept: tools/test_engine.mjs checks it against a full forward.
  */
 function altLL(tb, s, e, W) {
-  const { y, T, C, P, U, S, alpha, beta } = tb, m = W.length;
+  const { y, T, C, P, U, alpha, beta, first, last } = tb, m = W.length;
   if (!T || (m === 0 && s === 0 && e === U)) return NEG;
   const next = e < U ? P[e] : -1;
   // Leaving the changed part at frame t: into the blank after it, or straight into the next unit.
-  const cross = (t, last) => {
-    const b = t * S, r = t * C;
-    let v = y[r + BLANK] + beta[b + 2 * e];
-    if (next >= 0 && last !== next) v = logadd(v, y[r + next] + beta[b + 2 * e + 1]);
+  const cross = (t, from) => {
+    const r = t * C;
+    let v = y[r + BLANK] + beta(t, 2 * e);
+    if (next >= 0 && from !== next) v = logadd(v, y[r + next] + beta(t, 2 * e + 1));
     return v;
   };
+  // Outside these frames the states on either side of the window are outside the band, and add nothing.
+  const t0 = s === 0 ? 0 : first[2 * s - 1], t1 = Math.min(T - 1, Math.max(last[2 * e], next >= 0 ? last[2 * e + 1] : -1));
   let total = NEG;
   if (m === 0) {
-    if (s === 0) return logadd(y[BLANK] + beta[2 * e], y[next] + beta[2 * e + 1]);
-    const last = P[s - 1];
-    for (let t = 0; t < T - 1; t++) { const a = alpha[t * S + 2 * s - 1]; if (a !== NEG) total = logadd(total, a + cross(t + 1, last)); }
-    if (e === U) total = logadd(total, alpha[(T - 1) * S + 2 * s - 1]);
+    if (s === 0) return logadd(y[BLANK] + beta(0, 2 * e), y[next] + beta(0, 2 * e + 1));
+    const before = P[s - 1];
+    for (let t = t0; t < T - 1 && t < t1; t++) { const a = alpha(t, 2 * s - 1); if (a !== NEG) total = logadd(total, a + cross(t + 1, before)); }
+    if (e === U) total = logadd(total, alpha(T - 1, 2 * s - 1));
     return total;
   }
-  const K = 2 * m - 1, last = W[m - 1];
+  const K = 2 * m - 1, tail = W[m - 1];
   let prev = new Float64Array(K).fill(NEG), cur = new Float64Array(K);
   if (s === 0) prev[0] = y[W[0]];
   const skipIn = s > 0 && P[s - 1] !== W[0];
-  for (let t = 0; t < T; t++) {
+  for (let t = t0; t <= t1; t++) {
     if (t > 0) {
-      const a = (t - 1) * S, r = t * C;
+      const r = t * C;
       for (let k = 0; k < K; k++) {
-        let v = prev[k];
-        if (k > 0) v = logadd(v, prev[k - 1]);
-        if (!(k & 1) && k >= 2 && W[k >> 1] !== W[(k >> 1) - 1]) v = logadd(v, prev[k - 2]);
+        let v = t === t0 ? NEG : prev[k];
+        if (t !== t0) {
+          if (k > 0) v = logadd(v, prev[k - 1]);
+          if (!(k & 1) && k >= 2 && W[k >> 1] !== W[(k >> 1) - 1]) v = logadd(v, prev[k - 2]);
+        }
         if (k === 0) {
-          v = logadd(v, alpha[a + 2 * s]);
-          if (skipIn) v = logadd(v, alpha[a + 2 * s - 1]);
+          v = logadd(v, alpha(t - 1, 2 * s));
+          if (skipIn) v = logadd(v, alpha(t - 1, 2 * s - 1));
         }
         cur[k] = v === NEG ? NEG : v + y[r + (k & 1 ? BLANK : W[k >> 1])];
       }
@@ -111,7 +154,7 @@ function altLL(tb, s, e, W) {
     }
     const end = prev[K - 1];
     if (end === NEG) continue;
-    if (t < T - 1) total = logadd(total, end + cross(t + 1, last));
+    if (t < T - 1) total = logadd(total, end + cross(t + 1, tail));
     else if (e === U) total = logadd(total, end);
   }
   return total;
@@ -218,14 +261,17 @@ function median(xs) {
  *
  * Returns every value the docs name, whatever its status; `flagged` and `site_class` say what may show.
  */
-export function judge({ heads, calibration, context, units, words, lengthening = [], geminate = [], set = "strict", optIn = [], wordSet = "strict", perWord = true, sets }) {
+export function judge({ heads, calibration, context, units, words, lengthening = [], geminate = [], set = "strict", optIn = [], wordSet = "strict", perWord = true, sets, band }) {
   const cal = calibration, ctx = cal.contexts[context];
   if (!ctx) throw new Error("No calibration for context " + context);
   const P = [], wordOf = [];
   units.forEach((u, i) => { if (u !== BAR) { P.push(u); wordOf.push(words[i]); } });
   const U = P.length, fusion = ctx.fusion;
   const siteSets = sets?.sites ?? [set], lenSets = sets?.lengthening ?? [set], wordSets = sets?.word ?? [wordSet];
-  const A = tables(rows(heads.log_probs, false), P), B = tables(rows(heads.inter1_log_probs, true), P);
+  const hA = rows(heads.log_probs, false), hB = rows(heads.inter1_log_probs, true);
+  // `band` is for the test, which forces a narrow band on short takes to measure what a band costs.
+  const centre = (band ? true : hA.T * (2 * U + 1) > BAND_ABOVE) ? bestStates(hA, P, 2 * U + 1) : null;
+  const A = tables(hA, P, centre, band), B = tables(hB, P, centre, band);
 
   // The sites: each consonant with the vowel after it, and the best alternative of every class there.
   const sites = [];
@@ -322,4 +368,5 @@ export function judge({ heads, calibration, context, units, words, lengthening =
 }
 
 /** How many states a take needs: the caller skips an ayah too long for the device before judging it. */
-export const cost = (frames, unitCount) => frames * (2 * unitCount + 1);
+export const cost = (frames, unitCount) => frames * Math.min(2 * unitCount + 1, 2 * BAND_HALF + 1);
+

@@ -5,12 +5,15 @@ onmessage = (e) => {
   const { id, job } = e.data;
   try {
     const out = judge({ ...job, perWord: false });
-    // Only what the page shows: each site's class at the chosen set, and where every unit was heard.
+    // Only what the page shows: each site's class at the chosen set, the lengthening and qalqalah
+    // readings that are flagged, and where every unit was heard.
     const sites = out.sites.filter((s) => s.site_class[job.set]).map((s) => {
       const c = s.classes[s.site_class[job.set]];
       return { i: s.i, word: s.word, cls: s.site_class[job.set], window: s.window, edit: c.edit, fused: c.fused };
     });
-    postMessage({ id, sites, spans: out.spans, path_word: out.path_word, checked: out.sites.length });
+    const madd = out.madd.items.filter((m) => m.flagged[job.set]).map((m) => ({ i: m.i, word: out.path_word[m.i], class: m.class, scoring: m.scoring, count: m.count[job.set] }));
+    const qalqalah = out.qalqalah.filter((q) => q.flagged[job.set]).map((q) => ({ i: q.i, word: out.path_word[q.i] }));
+    postMessage({ id, sites, madd, qalqalah, spans: out.spans, path: out.path, path_word: out.path_word, checked: out.sites.length });
   } catch (err) {
     postMessage({ id, error: String(err && err.message || err) });
   }
