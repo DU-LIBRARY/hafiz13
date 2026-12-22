@@ -96,15 +96,47 @@ export async function createHarakat({ key, onProgress }) {
       return { units, words, lengthening };
     }
 
+    /**
+     * A take: one stretch of audio going through the model. Pushed as it is recited, it ends by itself when
+     * the model has heard `stopMs` of silence after speech: `onEnd` is then called, and `finish()` gives the
+     * take's heads. The times are in ms of the take's own audio; -1 until known.
+     * A Model has one open Session, so a take must be finished or cancelled before the next is opened.
+     */
+    function openTake({ stopMs, onEnd } = {}) {
+      const t = { heads: null, speechStart: -1, speechEnd: -1, ended: false, pushed: 0 };
+      let told = false;
+      // The take can be found ended in two ways, in either order: its `ended` event, or a push it refuses.
+      const end = (reason) => { t.ended = true; if (!told) { told = true; if (onEnd) onEnd(reason); } };
+      t.session = model.session({
+        sampleRate: 16000, heads: HEADS, context, ...(stopMs ? { endOnSilenceMs: stopMs } : {}),
+        onEvent: (e) => {
+          if (e.type === "speechStarted") { if (t.speechStart < 0) t.speechStart = e.atMs; }
+          else if (e.type === "speechEnded") t.speechEnd = e.atMs;
+          else if (e.type === "ended") end(e.reason);
+        },
+      });
+      t.push = (pcm) => { if (t.ended || !pcm.length) return; try { t.session.push(pcm); t.pushed += pcm.length; } catch { setTimeout(() => end("closed"), 0); t.ended = true; } };
+      t.finish = async () => {
+        t.ended = true; told = true;
+        const h = await t.session.finish();
+        t.heads = {};
+        for (const n of HEADS) { const x = h.get(n); if (!x) throw new Error("The model did not give " + n + "."); t.heads[n] = { frames: x.frames, classes: x.classes, values: x.values }; }
+        return t;
+      };
+      t.cancel = async () => { t.ended = true; told = true; try { await t.session.cancel(); } catch { /* already ended */ } };
+      return t;
+    }
+
     let busy = Promise.resolve();
     /**
      * Check a stretch of recitation, from a stop to a stop: a whole ayah, part of one, or ayahs read one
      * into the next. `ayahs` is, in order, [{ surah, ayah, n, from, to, omit }]: the ayah, how many words
      * the mushaf writes it in, the first and last of them recited (from 1), and those left out. `samples`
-     * is the stretch's audio at 16 kHz. `madd` and `qalqalah` add those two checks.
+     * is the stretch's audio at 16 kHz, or `take` a finished take that heard it. `madd` and `qalqalah` add
+     * those two checks.
      * Resolves with { flags: [{ surah, ayah, word (the mushaf's, from 1), cls, label }] } or { skipped }.
      */
-    function check({ ayahs, samples, set = "strict", madd = false, qalqalah = false }) {
+    function check({ ayahs, samples, take, set = "strict", madd = false, qalqalah = false }) {
       const run = async () => {
         if (!canJudge) return { skipped: "This model build has no calibration, so nothing is judged." };
         // Every word of the stretch, with its place: g counts through the whole stretch, m is the mushaf's word.
@@ -122,19 +154,13 @@ export async function createHarakat({ key, onProgress }) {
             if (m >= from && m <= to) list.push({ ai, k, m, g: list.length, w, lastOfAyah: k === ws.length - 1, omitted: (a.omit || []).includes(m) });
           });
         }
-        const session = model.session({ sampleRate: 16000, heads: HEADS, context });
+        if (!take) { take = openTake(); try { take.push(samples); await take.finish(); } catch (err) { await take.cancel(); throw err; } }
+        const session = take.session, heads = take.heads;
         const report = (outcome) => {
           // Tell the SDK which ayahs this take was, so it runs no search of its own.
           const same = ayahs.every((a) => a.surah === ayahs[0].surah);
-          session.reportRecited(ayahs[0].surah, ayahs[0].ayah, same ? ayahs[ayahs.length - 1].ayah : ayahs[0].ayah, outcome ? { outcome } : undefined);
+          try { session.reportRecited(ayahs[0].surah, ayahs[0].ayah, same ? ayahs[ayahs.length - 1].ayah : ayahs[0].ayah, outcome ? { outcome } : undefined); } catch { /* too late to report: the SDK counts the take itself */ }
         };
-        let heads;
-        try {
-          session.push(samples);
-          const h = await session.finish();
-          heads = {};
-          for (const n of HEADS) { const x = h.get(n); if (!x) return { skipped: "The model did not give " + n + "." }; heads[n] = { frames: x.frames, classes: x.classes, values: x.values }; }
-        } catch (err) { try { await session.cancel(); } catch { /* already ended */ } throw err; }
 
         // One ayah recited whole is judged on the reference's own units; anything else on the forms as read.
         const usual = async (stops) => {
@@ -189,13 +215,14 @@ export async function createHarakat({ key, onProgress }) {
         report(flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true });
         return { flags, checked: out.checked, stops: stops.size };
       };
-      const next = busy.then(run, run);      // one take at a time: a Model has one open Session
+      if (take) return run();                 // already heard: judging needs no Session
+      const next = busy.then(run, run);       // one take at a time: a Model has one open Session
       busy = next.catch(() => {});
       return next;
     }
 
     return {
-      canJudge, check,
+      canJudge, check, openTake,
       /** For development: the units built from the forms, to compare with the reference's own. */
       _units: async (surah, ayah) => { const ws = await reference.words(surah, ayah); const l = ws.map((w, k) => ({ ai: 0, k, m: k + 1, g: k, w, lastOfAyah: k === ws.length - 1, omitted: false })); return { built: unitsAsRead(l, new Set()), ref: await reference.units(surah, ayah) }; },
       model: { id: model.id, version: model.version, context, calibration: calibration ? calibration.sha256 : null },

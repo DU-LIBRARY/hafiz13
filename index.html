@@ -156,6 +156,15 @@
     </div>
   </dialog>
 
+  <dialog id="log">
+    <div class="sheet small">
+      <div class="sheet-head">
+        <button class="text" id="log-copy">Copy</button><strong>Listening log</strong><button class="text" data-close>Close</button>
+      </div>
+      <pre id="log-text" class="logtext"></pre>
+    </div>
+  </dialog>
+
   <dialog id="settings">
     <div class="sheet small">
       <div class="sheet-head">
@@ -222,6 +231,10 @@
         <span>Two pages side by side<small>On iPad in landscape, like an open mushaf</small></span>
         <input type="checkbox" id="opt-spread">
       </label>
+      <div class="install-row">
+        <span>Listening log<small>What was followed, marked and checked, and why. Copy it to report a problem.</small></span>
+        <button id="btn-log" class="install-go">Open</button>
+      </div>
       <div class="install-row" id="install-row" hidden>
         <span>Install on this device<small id="install-how"></small></span>
         <button id="install-btn" class="install-go" hidden>Install</button>
