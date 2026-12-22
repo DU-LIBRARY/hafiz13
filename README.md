@@ -10,7 +10,8 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 - Verse search (magnifier in the top bar): type Arabic words — vowels and spelling differences are ignored, so a plain "الصلاة" finds "الصَّلٰوةَ" — or a reference like `2:255`, `Yasin 12` or `Kahf`. Tap a result to open its page with the verse highlighted.
 - Apple Pencil: write anywhere on the page, including the margins. Circle or underline mistakes with the pen, or go over them with the highlighter, which sits under the letters so the text stays clear. The pencil always writes and your fingers still swipe and tap as usual. The toolbar (the pencil button in the top bar, or it appears the first time you write) has pen, highlighter, eraser, colours, undo and clear-page. Without a pencil, open the toolbar and write with a finger; tap **Done** to swipe pages again. Notes are saved on the device and listed under Contents → **Notes**. Turn them off under Display → **Show my pencil notes**.
 - Listen (the microphone button in the top bar): recite from the top of the open page, or from anywhere, and the app follows you word by word, turns the page with you, and marks a word you get wrong (red), miss or skip (amber). A short bleep sounds the moment a mistake is marked, as a teacher would stop you (Display → **Bleep on a mistake**). Tap a marked word to see why. Marks stay for review after you stop, until you tap **Clear** or start again. If you move to a place far from the open page, it tells you where it heard you and offers to go there instead of jumping. A wrong vowel or letter inside a word gets a blue underline when it is caught. Display → **Check tajwīd while listening** also marks shaddah, madd, ghunnah, qalqalah and heavy or light letters; this part is experimental. Display → **Larger listening model** catches more mistakes on computers and recent iPads.
-- Works offline once opened. No accounts, no tracking.
+- Ḥarakāt check (Display → **Check ḥarakāt after each ayah**, off by default): when you pause at the end of an ayah, that ayah is checked and a vowel or letter that was heard differently from the ayah gets a blue underline. Tap it to read what was heard against what the ayah has, for example "Ḥarakah on ب: heard ḍammah, the ayah has kasrah". **Strict** marks only what it is sure of; **Balanced** and **Sensitive** catch more and also mark more correct recitation.
+- Works offline once opened. No accounts. The reader and the word-following send nothing anywhere; the optional ḥarakāt check reports anonymous usage counts to Quran Lab (see below).
 
 ## Margin marks
 
@@ -28,6 +29,16 @@ It is for Ḥafṣ at a steady pace; very fast recitation and children's voices 
 
 Words are numbered the way Tilawa counts them. `vendor/tilawa.js` is Tilawa bundled with onnxruntime-web; `tools/build_tilawa.sh` rebuilds it for a newer version.
 
+## Ḥarakāt check
+
+The ḥarakāt check uses [Quran Lab](https://sdk.quranlab.ai)'s TajweedFormer model, through their SDK. It hears the recitation on the device and reports the sounds it heard; it judges nothing itself. The judging is this app's own code, `feedback/engine.js`: the feedback engine Quran Lab documents, using the thresholds that come with the model. `node tools/test_engine.mjs` proves it against Quran Lab's published test vectors, and must keep passing.
+
+- **When it marks.** Only after a whole ayah has been recited, from its first word to a pause at its end. An ayah run straight into the next one, an ayah with a missed, skipped or extra word, a very long ayah, and the 27 ayahs that open with the disconnected letters are left unchecked.
+- **What it marks.** A vowel heard as another, a vowel missing or added, a short vowel held long or a long one cut short, and a letter heard as another or not heard. It does not check madd counts, ghunnah, qalqalah or shaddah.
+- **How much it catches.** By Quran Lab's own measurements on real learners, the Strict setting catches about a third of vowel mistakes and half of letter mistakes, and marks about 1 correct place in 200. It can be wrong; it does not replace a qualified teacher, and a mark is what the model heard, never a ruling on anyone's recitation.
+- **What it costs.** A further 57 MB download the first time, from Quran Lab's servers. Audio is not sent anywhere. Quran Lab's SDK always reports anonymous daily counts (takes, seconds, which ayahs, no audio or identifiers), and after a few sessions its own sheet asks whether you want to share recordings with them; that choice is yours and the app cannot switch the question off.
+- **The key.** `quranlab.json` holds the site's Quran Lab web key. It is public by design and works only from `https://du-library.github.io`. A local copy of the app reads a development key from `quranlab.local.json`, which is not committed.
+
 ## Install
 
 - **Android:** open the site in Chrome and tap **Install** on the banner (or ⋮ menu → **Install app**). Links opened inside WhatsApp, Instagram and similar apps can't install; the app shows an **Open in Chrome** button there.
@@ -37,4 +48,5 @@ Words are numbered the way Tilawa counts them. `vendor/tilawa.js` is Tilawa bund
 
 - Text and 13-line Taj Company layout: [Quranic Universal Library](https://qul.tarteel.ai) (Tarteel).
 - IndoPak Nastaleeq font: QuranWBW. Surah-name font: QUL.
+- Ḥarakāt check: [Quran Lab](https://quranlab.ai) TajweedFormer, under the Quran-Lab No-Profit License 1.3: free, never behind a payment, never used to train other models.
 - Listening: [Tilawa](https://github.com/yazinsai/tilawa) by yazinsai, with onnxruntime-web (both MIT). Licences and notices: `vendor/LICENSES.md`.

@@ -403,3 +403,9 @@ body.ink-hidden .ink { display: none; }
 .intro ul { margin: 0 0 16px; padding-left: 20px; color: var(--muted); }
 .intro li { margin: 6px 0; }
 .intro .install-go { display: block; width: 100%; padding: 12px 14px; font-size: 16px; }
+.seg[hidden] { display: none; }
+.seg { flex-wrap: wrap; }
+.seg legend { width: 100%; }
+.seg-note { flex: 0 0 100%; display: block; font-size: 12.5px; line-height: 1.4; color: var(--muted); margin-top: 8px; }
+/* The Display sheet has grown past a phone's height: it scrolls. */
+#settings .sheet { max-height: 88dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }

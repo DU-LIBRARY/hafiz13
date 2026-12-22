@@ -1,5 +1,5 @@
 // Offline support: everything the reader needs is cached on first visit.
-const CACHE = "hafiz13-v25";
+const CACHE = "hafiz13-v26";
 // The listening engine's WebAssembly runtime, loaded from tilawa.dev the first time someone listens.
 // Its files never change at a given address, so they are kept across app updates.
 const RUNTIME = "tilawa-runtime";
@@ -44,6 +44,14 @@ function fetchAndStore(req) {
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   const url = new URL(e.request.url), path = url.pathname;
+  if (url.hostname === "web.quranlab.ai" && path.endsWith("/loader.js")) {
+    // Quran Lab's loader keeps itself current: fetch it fresh, and keep a copy so the page still starts offline.
+    e.respondWith(caches.open(RUNTIME).then((c) => fetch(e.request).then((res) => {
+      if (res.ok) c.put(e.request.url, res.clone());
+      return res;
+    }).catch(() => c.match(e.request.url).then((hit) => hit || Response.error()))));
+    return;
+  }
   if (url.origin !== location.origin) {
     // Other sites are left to the browser, except the listening runtime, kept so listening works offline.
     if (!isRuntime(url)) return;

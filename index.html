@@ -173,6 +173,17 @@
         <input type="checkbox" id="opt-bleep">
       </label>
       <label class="toggle">
+        <span>Check ḥarakāt after each ayah<small>When you pause at the end of an ayah, marks a vowel or letter that was heard differently from the ayah. Uses Quran Lab's model, a further 57 MB download, once. Quran Lab collects anonymous usage counts and may ask whether you want to share recordings with them.</small></span>
+        <input type="checkbox" id="opt-harakat">
+      </label>
+      <fieldset class="seg" id="hkset-seg" hidden>
+        <legend>Ḥarakāt check: how much to mark</legend>
+        <label><input type="radio" name="hkset" value="strict"><span>Strict</span></label>
+        <label><input type="radio" name="hkset" value="balanced"><span>Balanced</span></label>
+        <label><input type="radio" name="hkset" value="sensitive"><span>Sensitive</span></label>
+        <small class="seg-note">Strict marks only what it is sure of. Balanced and Sensitive catch more mistakes and also mark more correct recitation. Automatic feedback can be wrong; it does not replace a qualified teacher.</small>
+      </fieldset>
+      <label class="toggle">
         <span>Check tajwīd while listening<small>Also marks shaddah, madd, ghunnah, qalqalah and heavy or light letters. Experimental: expect some wrong marks.</small></span>
         <input type="checkbox" id="opt-pron">
       </label>
@@ -192,7 +203,7 @@
         <span>Install on this device<small id="install-how"></small></span>
         <button id="install-btn" class="install-go" hidden>Install</button>
       </div>
-      <p class="credit">13 lines · Taj Company · 847 pages<br>Text and layout: Quranic Universal Library (Tarteel). IndoPak Nastaleeq font by QuranWBW. Listening: Tilawa (tilawa.dev).</p>
+      <p class="credit">13 lines · Taj Company · 847 pages<br>Text and layout: Quranic Universal Library (Tarteel). IndoPak Nastaleeq font by QuranWBW. Listening: Tilawa (tilawa.dev). Ḥarakāt check: Quran Lab TajweedFormer (quranlab.ai).</p>
     </div>
   </dialog>
 
