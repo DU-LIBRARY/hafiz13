@@ -28,7 +28,8 @@
     listenFull: store.get("listenFull", false),
     listenBleep: store.get("listenBleep", true),
     listenHarakat: store.get("listenHarakat", false),   // check harakat at each stop with Quran Lab's model
-    harakatSet: store.get("harakatSet", "strict"),      // strict | balanced | sensitive, as the reciter chose
+    harakatSet: store.get("hkLevel", "careful"),        // careful | strict | balanced | sensitive (feedback/harakat.js LEVELS)
+    hkExtra: store.get("hkExtra", { vowels: 0, letters: 0 }),   // the reciter's own tuning: marks they said were wrong raise the bar
     listenMadd: store.get("listenMadd", false),         // tajwid, optional: madd lengths
     listenQalqalah: store.get("listenQalqalah", false), // tajwid, optional: qalqalah (not validated yet)  // sound a short bleep when a mistake is marked   // use the larger, more accurate listening model
   };
@@ -441,7 +442,7 @@
   // ---------- dialogs ----------
   const contents = $("#contents"), settings = $("#settings"), find = $("#find");
   document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => b.closest("dialog").close()));
-  [contents, settings, find, $("#listen-intro"), $("#hk-choose"), $("#log")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
+  [contents, settings, find, $("#listen-intro"), $("#hk-choose"), $("#log"), $("#mark-sheet")].forEach((d) => d.addEventListener("click", (e) => { if (e.target === d) d.close(); }));
 
   let tab = "surah";
   $("#btn-contents").addEventListener("click", () => { $("#search").value = ""; renderList(); contents.showModal(); scrollToCurrent(); });
@@ -668,7 +669,7 @@
       // How much it marks is the reciter's own choice: asked the first time, before anything is marked.
       if (state.listenHarakat && !store.get("harakatChosen", false)) $("#hk-choose").showModal();
     }
-    if (e.target.name === "hkset") { state.harakatSet = e.target.value; store.set("harakatSet", state.harakatSet); store.set("harakatChosen", true); }
+    if (e.target.name === "hkset") { state.harakatSet = e.target.value; store.set("hkLevel", state.harakatSet); store.set("harakatChosen", true); }
     if (e.target.id === "opt-madd") { state.listenMadd = e.target.checked; store.set("listenMadd", state.listenMadd); }
     if (e.target.id === "opt-qalqalah") { state.listenQalqalah = e.target.checked; store.set("listenQalqalah", state.listenQalqalah); }
     if (e.target.id === "opt-bleep") { state.listenBleep = e.target.checked; store.set("listenBleep", state.listenBleep); }
@@ -679,11 +680,22 @@
   });
   function showHarakatOptions() {
     for (const id of ["hkset-seg", "row-madd", "row-qalqalah"]) $("#" + id).hidden = !state.listenHarakat;
+    showTuning();
   }
+  /** Says how far the check has been tuned to the reciter's voice, with a way to undo it. */
+  function showTuning() {
+    const x = state.hkExtra, on = (x.vowels || 0) > 0 || (x.letters || 0) > 0;
+    $("#hk-tuned").hidden = !on || !state.listenHarakat;
+  }
+  $("#hk-reset").addEventListener("click", () => {
+    state.hkExtra = { vowels: 0, letters: 0 }; store.set("hkExtra", state.hkExtra);
+    logLine("ḥarakāt check tuning reset");
+    showTuning();
+  });
   // The first-time choice of how much the ḥarakāt check marks. Closing it without choosing turns the check off again.
   const hkChoose = $("#hk-choose");
   hkChoose.querySelectorAll("[data-set]").forEach((b) => b.addEventListener("click", () => {
-    state.harakatSet = b.dataset.set; store.set("harakatSet", state.harakatSet); store.set("harakatChosen", true);
+    state.harakatSet = b.dataset.set; store.set("hkLevel", state.harakatSet); store.set("harakatChosen", true);
     settings.querySelector(`input[name="hkset"][value="${state.harakatSet}"]`).checked = true;
     hkChoose.close();
   }));
@@ -1086,10 +1098,32 @@
     clearTimeout(toastT);
     toastT = setTimeout(() => { toastEl.hidden = true; }, ms);
   }
+  /** Tapping a mark says what was heard, and lets the reciter say the mark was wrong. */
+  let markOpen = null;
   function explainMark(e) {
     const m = listen.marks.get(e.dataset.k);
-    if (m) toast(m.label);
+    if (!m) return;
+    markOpen = e.dataset.k;
+    $("#mark-text").textContent = m.label;
+    $("#mark-note").textContent = m.kind === "harakat" ? "If you read it right, say so: the ḥarakāt check then marks a little less, to fit your voice." : "";
+    $("#mark-sheet").showModal();
   }
+  $("#mark-right").addEventListener("click", () => {
+    const k = markOpen, m = k && listen.marks.get(k);
+    $("#mark-sheet").close();
+    if (!m) return;
+    logLine(`reader says ${k} was read right: "${m.label}"`);
+    // Each wrong ḥarakāt mark raises the bar for its kind (vowels or letters) just past that mark's
+    // evidence, up to a limit, so the same strength of evidence is not marked on this voice again.
+    let tuned = false;
+    for (const t of m.tune || []) {
+      const want = Math.min(8, Math.round((t.beyond + 0.5) * 10) / 10);
+      if (want > (state.hkExtra[t.group] || 0)) { state.hkExtra[t.group] = want; tuned = true; }
+    }
+    if (tuned) { store.set("hkExtra", state.hkExtra); logLine(`ḥarakāt check tuned to this voice: vowels +${state.hkExtra.vowels}, letters +${state.hkExtra.letters}`); showTuning(); }
+    dropMark(m.id);
+    updateListenBar();
+  });
 
   function setNow(k) {
     if (listen.now === k) return;
@@ -1212,8 +1246,9 @@
         // reciter moves to another place, the engine can briefly try the new words against the wrong ayah.
         if (cls === "pron" && !listen.said.has(first)) return;
         // The engine is told the top of the open page as the likely start. A reciter who begins further
-        // down has not missed what comes before, so nothing is marked ahead of where they were first followed.
-        if (cls === "miss" && (listen.firstAt < 0 || wordOrder(first) < listen.firstAt)) return;
+        // down has not missed, or misread, what comes before: the engine was only trying their first words
+        // against the top of the page. So nothing is marked ahead of where they were first followed.
+        if (cls !== "pron" && (listen.firstAt < 0 || wordOrder(first) < listen.firstAt)) return;
         // A skip still being weighed shows only where it starts; once confirmed, the whole stretch is marked.
         addMark(e.id, e.errorClass === "skipped_passage" && e.state === "confirmed" ? skippedRun(first) : [first], cls, label, e.errorClass);
       }
@@ -1330,7 +1365,7 @@
       // A wrong word is confirmed as soon as the next word begins, not after a fixed wait.
       const policy = { pronunciation: state.listenPron, confirm: { after: "next-word" } };
       const passage = openPassage();
-      logLine(`listening started on page ${state.page}` + (passage ? `, from ${passage.surah}:${passage.fromAyah}` : "") + `; word model ${tilawa.model.tier || tilawa.model.id}; ḥarakāt check ${state.listenHarakat ? state.harakatSet : "off"}`);
+      logLine(`listening started on page ${state.page}` + (passage ? `, from ${passage.surah}:${passage.fromAyah}` : "") + `; word model ${tilawa.model.tier || tilawa.model.id}; ḥarakāt check ${state.listenHarakat ? state.harakatSet + (state.hkExtra.vowels || state.hkExtra.letters ? ` (tuned: vowels +${state.hkExtra.vowels}, letters +${state.hkExtra.letters})` : "") : "off"}`);
       try { session = passage ? tilawa.startMemorization(passage, policy) : tilawa.startFreeRecitation(policy); }
       catch (err) { if (!(err instanceof RangeError)) throw err; session = tilawa.startFreeRecitation(policy); }
       startHarakat(session);
@@ -1595,7 +1630,7 @@
     }
     hk.jobs++;
     if (hk.api) { hk.note = "checking ḥarakāt"; updateListenBar(); }
-    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, take: st.take, set: state.harakatSet, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
+    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, take: st.take, level: state.harakatSet, extra: state.hkExtra, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
       hkLog(st.name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked, ${((performance.now() - st.at) / 1000).toFixed(1)} s after the stop was heard` : r && r.skipped || "not checked");
       if (!r || !r.flags) return;
       const perWord = new Map();
@@ -1607,7 +1642,9 @@
           if (/^(wrong_word|unclear|suspected)$/.test(had.kind) && fs.length === 1 && /^(vowel_|short_to_long|long_to_short)/.test(fs[0].cls)) had.label = fs[0].label;
           continue;
         }
-        addMark(`hk:${key}`, [key], "pron", fs.map((f) => f.label).join(" · "));
+        addMark(`hk:${key}`, [key], "pron", fs.map((f) => f.label).join(" · "), "harakat");
+        // Kept so that "I read it right" can raise the bar by just enough for this mark not to show again.
+        listen.marks.get(key).tune = fs.filter((f) => f.group && f.beyond != null).map((f) => ({ group: f.group, beyond: f.beyond }));
       }
     }).catch((err) => console.error(err)).then(() => {
       if (--hk.jobs === 0 && hk.api) hk.note = "";

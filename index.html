@@ -148,10 +148,24 @@
       </div>
       <div class="intro">
         <p>The ḥarakāt check can be careful or eager. Choose one; you can change it later under Display.</p>
-        <button class="choice" data-set="strict"><strong>Strict</strong><span>Marks only what it is sure of. Fewest wrong marks; by Quran Lab's figures it catches about a third of vowel mistakes.</span></button>
-        <button class="choice" data-set="balanced"><strong>Balanced</strong><span>Catches more mistakes, and marks correct recitation about twice as often as Strict.</span></button>
-        <button class="choice" data-set="sensitive"><strong>Sensitive</strong><span>Catches the most, and marks correct recitation about four times as often as Strict.</span></button>
+        <button class="choice" data-set="careful"><strong>Careful</strong><span>Marks only strong evidence. On ordinary learners' correct recitation it marked about 1 place in 280, and it still marked a third of the recitations reviewers found wrong.</span></button>
+        <button class="choice" data-set="strict"><strong>Strict</strong><span>Catches more. On the same recitations it marked about 1 correct place in 18. Suits a clear, trained voice.</span></button>
+        <button class="choice" data-set="balanced"><strong>Balanced</strong><span>Catches more again, and marked about 1 correct place in 10.</span></button>
+        <button class="choice" data-set="sensitive"><strong>Sensitive</strong><span>Catches the most, and marked about 1 correct place in 6.</span></button>
         <p class="fine">Automatic feedback can be wrong. It does not replace a qualified teacher.</p>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="mark-sheet">
+    <div class="sheet small">
+      <div class="sheet-head">
+        <span></span><strong>What was heard</strong><button class="text" data-close>Close</button>
+      </div>
+      <div class="intro">
+        <p id="mark-text"></p>
+        <p class="fine" id="mark-note"></p>
+        <button id="mark-right" class="choice"><strong>I read it right</strong><span>Remove this mark.</span></button>
       </div>
     </div>
   </dialog>
@@ -202,10 +216,12 @@
       </label>
       <fieldset class="seg" id="hkset-seg" hidden>
         <legend>Ḥarakāt check: how much to mark</legend>
+        <label><input type="radio" name="hkset" value="careful"><span>Careful</span></label>
         <label><input type="radio" name="hkset" value="strict"><span>Strict</span></label>
         <label><input type="radio" name="hkset" value="balanced"><span>Balanced</span></label>
         <label><input type="radio" name="hkset" value="sensitive"><span>Sensitive</span></label>
-        <small class="seg-note">Strict marks only what it is sure of. Balanced and Sensitive catch more mistakes and also mark more correct recitation. Automatic feedback can be wrong; it does not replace a qualified teacher.</small>
+        <small class="seg-note">Careful marks only strong evidence: on ordinary learners' correct recitation it marked about 1 place in 280. Strict marked about 1 in 18, Balanced 1 in 10, Sensitive 1 in 6, and each catches more real mistakes than the one before. Automatic feedback can be wrong; it does not replace a qualified teacher.</small>
+        <small class="seg-note" id="hk-tuned" hidden>Tuned to your voice from marks you said were wrong. <button class="text inline" id="hk-reset" type="button">Reset</button></small>
       </fieldset>
       <label class="toggle" id="row-madd" hidden>
         <span>Tajwīd: check madd lengths<small>Optional. With the ḥarakāt check, also marks a madd held shorter or longer than the ayah has.</small></span>

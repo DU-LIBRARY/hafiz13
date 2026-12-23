@@ -17,6 +17,23 @@ const PAUSE_FRAMES = 25;
 const BREATH_FRAMES = 10;           // a fifth of a second: perhaps a short stop, where dropping the last vowel is correct
 const MAX_COST = 3e6;               // frames x states kept: beyond this a stretch is too long to judge on a phone
 
+/* How much is marked. `strict`, `balanced` and `sensitive` are the calibration's own sets, as fitted by
+ * Quran Lab on trained reciters. Measured on ordinary learners instead (RetaSy/quranic_audio_dataset: 135
+ * recitations by non-Arab learners on phones that reviewers labelled correct, 1,684 places), `strict` marks
+ * 5.5 of every 100 correctly recited places, eleven times its 0.5 % target, and four fifths of those marks
+ * are on letters. `careful` is the app's default: the `strict` set, and the evidence must also be this many
+ * nats past its threshold. On the same recitations that marks 0.36 of every 100 correct places, under the
+ * target, and still marks a third of the recitations reviewers labelled incorrect. The margins only ever
+ * remove marks; no threshold of the calibration is changed or written here.
+ */
+const LEVELS = {
+  careful: { set: "strict", vowels: 2, letters: 5 },
+  strict: { set: "strict", vowels: 0, letters: 0 },
+  balanced: { set: "balanced", vowels: 0, letters: 0 },
+  sensitive: { set: "sensitive", vowels: 0, letters: 0 },
+};
+const isLetter = (cls) => cls === "cons_sub" || cls === "cons_del";
+
 const VOWELS = { a: "fatḥah (ـَ)", i: "kasrah (ـِ)", u: "ḍammah (ـُ)", aa: "long ā", ii: "long ī", uu: "long ū" };
 
 function loadScript(src) {
@@ -132,11 +149,14 @@ export async function createHarakat({ key, onProgress }) {
      * Check a stretch of recitation, from a stop to a stop: a whole ayah, part of one, or ayahs read one
      * into the next. `ayahs` is, in order, [{ surah, ayah, n, from, to, omit }]: the ayah, how many words
      * the mushaf writes it in, the first and last of them recited (from 1), and those left out. `samples`
-     * is the stretch's audio at 16 kHz, or `take` a finished take that heard it. `madd` and `qalqalah` add
-     * those two checks.
+     * is the stretch's audio at 16 kHz, or `take` a finished take that heard it. `level` is one of LEVELS;
+     * `extra` ({ vowels, letters }, nats) is the reciter's own tuning on top of it, from marks they said
+     * were wrong. `madd` and `qalqalah` add those two checks.
      * Resolves with { flags: [{ surah, ayah, word (the mushaf's, from 1), cls, label }] } or { skipped }.
      */
-    function check({ ayahs, samples, take, set = "strict", madd = false, qalqalah = false }) {
+    function check({ ayahs, samples, take, level = "careful", extra = {}, madd = false, qalqalah = false }) {
+      const lv = LEVELS[level] || LEVELS.careful, set = lv.set;
+      const need = (cls) => (isLetter(cls) ? lv.letters + (extra.letters || 0) : lv.vowels + (extra.vowels || 0));
       const run = async () => {
         if (!canJudge) return { skipped: "This model build has no calibration, so nothing is judged." };
         // Every word of the stretch, with its place: g counts through the whole stretch, m is the mushaf's word.
@@ -194,7 +214,12 @@ export async function createHarakat({ key, onProgress }) {
 
         const at = new Map(list.map((x) => [x.g, x])), opening = said[0], final = said[said.length - 1];
         const beside = (g, d) => { const x = at.get(g + d); return x && x.omitted; };
-        const ending = (s) => s.i + (s.window ? s.window.length : 1) - 1 === lastUnit.get(s.word);
+        const lastOf = (s) => s.i + (s.window ? s.window.length : 1) - 1 === lastUnit.get(s.word);
+        // At a stop the last vowel of a word is left unsaid, or only hinted at, and a long vowel may be held
+        // short: none of that is judged. A long vowel heard where the word has none is not one of those
+        // readings (مَعَهَا where the ayah has مَعَهُ), so it is still marked.
+        const longHeard = (s) => s.edit && s.edit[0] !== "del" && s.edit[2] >= 34 && s.edit[2] <= 36 && s.cls !== "long_to_short";
+        const ending = (s) => lastOf(s) && !longHeard(s);
         /** Places where more than one reading is correct, or the reading is not known well enough to judge. */
         const unsure = (s, kind) => {
           const x = at.get(s.word), opens = s.i === firstUnit.get(s.word);
@@ -208,8 +233,8 @@ export async function createHarakat({ key, onProgress }) {
           return beside(s.word, -1) || beside(s.word, 1);                               // next to a word that was left out
         };
         const flags = [];
-        const add = (s, cls, label) => { const x = at.get(s.word), a = ayahs[x.ai]; flags.push({ surah: a.surah, ayah: a.ayah, word: x.m, cls, label }); };
-        for (const s of out.sites) if (!unsure(s, "site")) add(s, s.cls, describe(s, name));
+        const add = (s, cls, label) => { const x = at.get(s.word), a = ayahs[x.ai]; flags.push({ surah: a.surah, ayah: a.ayah, word: x.m, cls, label, group: isLetter(cls) ? "letters" : cls === "madd" || cls === "qalqalah" ? null : "vowels", beyond: s.over == null ? null : s.over - need(cls) + (isLetter(cls) ? extra.letters || 0 : extra.vowels || 0) }); };
+        for (const s of out.sites) if (s.over >= need(s.cls) && !unsure(s, "site")) add(s, s.cls, describe(s, name));
         for (const m of out.madd) if (!unsure(m, "madd")) add(m, "madd", `Madd on ${name(out.path[m.i - 1])}: held for about ${m.count} counts, the ayah has ${m.scoring.length > 1 ? m.scoring[0] + " to " + m.scoring[m.scoring.length - 1] : m.scoring[0]}`);
         for (const q of out.qalqalah) if (!unsure(q, "qalqalah")) add(q, "qalqalah", `Qalqalah on ${name(out.path[q.i])}: the bounce was not heard (this check is not validated yet)`);
         report(flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true });
