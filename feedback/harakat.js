@@ -17,22 +17,46 @@ const PAUSE_FRAMES = 25;
 const BREATH_FRAMES = 10;           // a fifth of a second: perhaps a short stop, where dropping the last vowel is correct
 const MAX_COST = 3e6;               // frames x states kept: beyond this a stretch is too long to judge on a phone
 
-/* How much is marked. `strict`, `balanced` and `sensitive` are the calibration's own sets, as fitted by
- * Quran Lab on trained reciters. Measured on ordinary learners instead (RetaSy/quranic_audio_dataset: 135
- * recitations by non-Arab learners on phones that reviewers labelled correct, 1,684 places), `strict` marks
- * 5.5 of every 100 correctly recited places, eleven times its 0.5 % target, and four fifths of those marks
- * are on letters. `careful` is the app's default: the `strict` set, and the evidence must also be this many
- * nats past its threshold. On the same recitations that marks 0.36 of every 100 correct places, under the
- * target, and still marks a third of the recitations reviewers labelled incorrect. The margins only ever
- * remove marks; no threshold of the calibration is changed or written here.
+/* How much is marked: for each class of mistake, a bar the fused evidence has to pass.
+ *
+ * `strict`, `balanced` and `sensitive` are the calibration's own sets, as Quran Lab fitted them on trained
+ * reciters. On ordinary voices they mark far more: `strict` marked 6.3 of every 100 correctly recited places
+ * of non-Arab learners (RetaSy/quranic_audio_dataset, 4,190 places) and 5.8 of native speakers reading
+ * aloud (QuranMB v2, 19,598 places), against a target of 0.5.
+ *
+ * `careful`, the default, is read off the calibration too: for each class a set's threshold and a margin
+ * in nats past it. It only ever removes marks from that set. Measured on 2,439 real, labelled mistakes of
+ * 18 speakers (QuranMB v2) and on the learners' correct recitation:
+ *   - a vowel swapped for another is the class the model hears best: 72 % of real ones pass a margin of 2;
+ *   - a vowel added where the ayah has none passed a margin of 2 in 0 of 12 real cases, and the
+ *     `balanced` threshold in 10 of 12, at 0.07 wrong marks per 100 places: so that class uses `balanced`;
+ *   - letters cost the most wrong marks on learners, so they need 5.
+ * Reading the model's other heads as well (inter4, id, timing) was fitted and cross-checked on the same
+ * real mistakes: it caught no more at the same number of wrong marks, so only the documented fusion is used.
  */
 const LEVELS = {
-  careful: { set: "strict", vowels: 2, letters: 5 },
-  strict: { set: "strict", vowels: 0, letters: 0 },
-  balanced: { set: "balanced", vowels: 0, letters: 0 },
-  sensitive: { set: "sensitive", vowels: 0, letters: 0 },
+  careful: { vowel_sub: ["strict", 2], vowel_del: ["strict", 2], vowel_ins: ["balanced", 0], short_to_long: ["strict", 2], long_to_short: ["strict", 2], cons_sub: ["strict", 5], cons_del: ["strict", 5] },
+  strict: "strict", balanced: "balanced", sensitive: "sensitive",
 };
+/* The careful level fits itself to the reciter. How high the evidence usually runs differs from voice to
+ * voice, and it predicts that voice's wrong marks (correlation 0.7 to 0.8 across reciters): at `strict` some
+ * voices get none and others one place in eight. So once `min` places of a class have been heard from the
+ * reciter, that class's bar is the reciter's own median evidence plus `vowels` or `letters` nats, and never
+ * below the calibration's threshold. On the 18 speakers this marked as many correct places as the fixed
+ * margins (1.95 against 2.12 per 100) and caught 40 % of their real mistakes against 31 %; the worst voice
+ * went from 5.7 to 4.4 wrong marks per 100. The median is of every place read, so the few mistakes do not move it.
+ */
+const VOICE = { min: 40, keep: 400, vowels: 8, letters: 11, floor: { vowels: 1, letters: 2 } };
 const isLetter = (cls) => cls === "cons_sub" || cls === "cons_del";
+const median = (a) => { const b = [...a].sort((x, y) => x - y), n = b.length; return n % 2 ? b[(n - 1) / 2] : (b[n / 2 - 1] + b[n / 2]) / 2; };
+/** Adds a stretch's evidence to what has been heard of a reciter, keeping the most recent places of each class. */
+export function hearVoice(voice, more) {
+  const out = { ...voice };
+  for (const [cls, v] of Object.entries(more || {})) out[cls] = [...(out[cls] || []), ...v].slice(-VOICE.keep);
+  return out;
+}
+/** How many places the careful level has heard of the reciter, and how many it needs before it fits them. */
+export const voiceHeard = (voice) => ({ heard: Math.max(0, ...Object.values(voice || {}).map((v) => v.length)), needs: VOICE.min });
 
 const VOWELS = { a: "fatḥah (ـَ)", i: "kasrah (ـِ)", u: "ḍammah (ـُ)", aa: "long ā", ii: "long ī", uu: "long ū" };
 
@@ -151,12 +175,30 @@ export async function createHarakat({ key, onProgress }) {
      * the mushaf writes it in, the first and last of them recited (from 1), and those left out. `samples`
      * is the stretch's audio at 16 kHz, or `take` a finished take that heard it. `level` is one of LEVELS;
      * `extra` ({ vowels, letters }, nats) is the reciter's own tuning on top of it, from marks they said
-     * were wrong. `madd` and `qalqalah` add those two checks.
-     * Resolves with { flags: [{ surah, ayah, word (the mushaf's, from 1), cls, label }] } or { skipped }.
+     * were wrong. `voice` ({ class: [evidence of the places heard so far] }) lets the careful level fit the
+     * reciter; the result's `voice` is this stretch's, for the caller to keep. `madd` and `qalqalah` add
+     * those two checks.
+     * Resolves with { flags: [{ surah, ayah, word (the mushaf's, from 1), cls, label }], voice, fitted } or { skipped }.
      */
-    function check({ ayahs, samples, take, level = "careful", extra = {}, madd = false, qalqalah = false }) {
-      const lv = LEVELS[level] || LEVELS.careful, set = lv.set;
-      const need = (cls) => (isLetter(cls) ? lv.letters + (extra.letters || 0) : lv.vowels + (extra.vowels || 0));
+    function check({ ayahs, samples, take, level = "careful", extra = {}, voice = {}, madd = false, qalqalah = false }) {
+      const lv = LEVELS[level] || LEVELS.careful, set = typeof lv === "string" ? lv : "strict";
+      // The bar of each class the calibration validated: an absolute value of the fused evidence.
+      const sitesCal = calibration ? calibration.json.contexts[context].sites : {}, bars = {}, base0 = {};
+      let fitted = 0;
+      for (const [cls, c] of Object.entries(sitesCal)) {
+        if (c.status !== "validated") continue;
+        const more = (isLetter(cls) ? extra.letters : extra.vowels) || 0;
+        base0[cls] = c.thresholds.strict;
+        if (typeof lv === "string") { bars[cls] = c.thresholds[lv] + more; continue; }
+        if (!lv[cls]) continue;
+        const [from, margin] = lv[cls], heard = voice[cls] || [];
+        if (heard.length >= VOICE.min) {
+          const own = median(heard) + (isLetter(cls) ? VOICE.letters : VOICE.vowels);
+          // never below the level's own base for the class, nor closer than `floor` to the strict threshold
+          const floor = from === "strict" ? c.thresholds.strict + Math.min(margin, isLetter(cls) ? VOICE.floor.letters : VOICE.floor.vowels) : c.thresholds[from];
+          bars[cls] = Math.max(floor, c.thresholds.strict + own) + more; fitted++;
+        } else bars[cls] = c.thresholds[from] + margin + more;
+      }
       const run = async () => {
         if (!canJudge) return { skipped: "This model build has no calibration, so nothing is judged." };
         // Every word of the stretch, with its place: g counts through the whole stretch, m is the mushaf's word.
@@ -193,7 +235,7 @@ export async function createHarakat({ key, onProgress }) {
           const r = unitsAsRead(list, stops);
           return madd ? r : { ...r, lengthening: [] };
         };
-        const base = { heads, calibration: calibration.json, context, set, optIn: qalqalah ? ["qalqalah"] : [] };
+        const base = { heads, calibration: calibration.json, context, set, bars, base0, optIn: qalqalah ? ["qalqalah"] : [] };
         const first = await usual(new Set());
         const unitCount = first.units.filter((u) => u !== BAR).length;
         if (cost(heads.log_probs.frames, unitCount) > MAX_COST) { report(); return { skipped: "This is too long to check on this device." }; }
@@ -218,7 +260,8 @@ export async function createHarakat({ key, onProgress }) {
         // At a stop the last vowel of a word is left unsaid, or only hinted at, and a long vowel may be held
         // short: none of that is judged. A long vowel heard where the word has none is not one of those
         // readings (مَعَهَا where the ayah has مَعَهُ), so it is still marked.
-        const longHeard = (s) => s.edit && s.edit[0] !== "del" && s.edit[2] >= 34 && s.edit[2] <= 36 && s.cls !== "long_to_short";
+        // Strong evidence only (2 nats past strict): the end of a word stopped on trails off into breath.
+        const longHeard = (s) => s.edit && s.edit[0] !== "del" && s.edit[2] >= 34 && s.edit[2] <= 36 && s.cls !== "long_to_short" && s.fused - base0[s.cls] >= 2;
         const ending = (s) => lastOf(s) && !longHeard(s);
         /** Places where more than one reading is correct, or the reading is not known well enough to judge. */
         const unsure = (s, kind) => {
@@ -233,12 +276,12 @@ export async function createHarakat({ key, onProgress }) {
           return beside(s.word, -1) || beside(s.word, 1);                               // next to a word that was left out
         };
         const flags = [];
-        const add = (s, cls, label) => { const x = at.get(s.word), a = ayahs[x.ai]; flags.push({ surah: a.surah, ayah: a.ayah, word: x.m, cls, label, group: isLetter(cls) ? "letters" : cls === "madd" || cls === "qalqalah" ? null : "vowels", beyond: s.over == null ? null : s.over - need(cls) + (isLetter(cls) ? extra.letters || 0 : extra.vowels || 0) }); };
-        for (const s of out.sites) if (s.over >= need(s.cls) && !unsure(s, "site")) add(s, s.cls, describe(s, name));
+        const add = (s, cls, label) => { const x = at.get(s.word), a = ayahs[x.ai]; flags.push({ surah: a.surah, ayah: a.ayah, word: x.m, cls, label, group: isLetter(cls) ? "letters" : cls === "madd" || cls === "qalqalah" ? null : "vowels", beyond: s.beyond ?? null }); };
+        for (const s of out.sites) if (!unsure(s, "site")) add(s, s.cls, describe(s, name));
         for (const m of out.madd) if (!unsure(m, "madd")) add(m, "madd", `Madd on ${name(out.path[m.i - 1])}: held for about ${m.count} counts, the ayah has ${m.scoring.length > 1 ? m.scoring[0] + " to " + m.scoring[m.scoring.length - 1] : m.scoring[0]}`);
         for (const q of out.qalqalah) if (!unsure(q, "qalqalah")) add(q, "qalqalah", `Qalqalah on ${name(out.path[q.i])}: the bounce was not heard (this check is not validated yet)`);
         report(flags.length ? { correct: false, mistakes: flags.length, rules: [...new Set(flags.map((f) => f.cls))] } : { correct: true });
-        return { flags, checked: out.checked, stops: stops.size };
+        return { flags, checked: out.checked, stops: stops.size, voice: out.voice, fitted: fitted > 0 };
       };
       if (take) return run();                 // already heard: judging needs no Session
       const next = busy.then(run, run);       // one take at a time: a Model has one open Session

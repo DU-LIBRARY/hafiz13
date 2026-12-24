@@ -30,6 +30,7 @@
     listenHarakat: store.get("listenHarakat", false),   // check harakat at each stop with Quran Lab's model
     harakatSet: store.get("hkLevel", "careful"),        // careful | strict | balanced | sensitive (feedback/harakat.js LEVELS)
     hkExtra: store.get("hkExtra", { vowels: 0, letters: 0 }),   // the reciter's own tuning: marks they said were wrong raise the bar
+    hkVoice: store.get("hkVoice", {}),                  // the evidence of the places heard from this reciter: the careful level fits itself to it
     listenMadd: store.get("listenMadd", false),         // tajwid, optional: madd lengths
     listenQalqalah: store.get("listenQalqalah", false), // tajwid, optional: qalqalah (not validated yet)  // sound a short bleep when a mistake is marked   // use the larger, more accurate listening model
   };
@@ -684,12 +685,15 @@
   }
   /** Says how far the check has been tuned to the reciter's voice, with a way to undo it. */
   function showTuning() {
-    const x = state.hkExtra, on = (x.vowels || 0) > 0 || (x.letters || 0) > 0;
-    $("#hk-tuned").hidden = !on || !state.listenHarakat;
+    const x = state.hkExtra, said = (x.vowels || 0) > 0 || (x.letters || 0) > 0;
+    const heard = Math.max(0, ...Object.values(state.hkVoice || {}).map((v) => v.length)), fitted = heard >= 40 && state.harakatSet === "careful";
+    $("#hk-tuned").hidden = !(said || fitted) || !state.listenHarakat;
+    $("#hk-tuned-text").textContent = fitted && said ? "Fitted to your voice, and to the marks you said were wrong." : fitted ? "Careful is fitted to your voice from what it has heard you recite." : "Tuned from marks you said were wrong.";
   }
   $("#hk-reset").addEventListener("click", () => {
     state.hkExtra = { vowels: 0, letters: 0 }; store.set("hkExtra", state.hkExtra);
-    logLine("ḥarakāt check tuning reset");
+    state.hkVoice = {}; store.set("hkVoice", state.hkVoice);
+    logLine("ḥarakāt check: fitting to this voice reset");
     showTuning();
   });
   // The first-time choice of how much the ḥarakāt check marks. Closing it without choosing turns the check off again.
@@ -1365,7 +1369,7 @@
       // A wrong word is confirmed as soon as the next word begins, not after a fixed wait.
       const policy = { pronunciation: state.listenPron, confirm: { after: "next-word" } };
       const passage = openPassage();
-      logLine(`listening started on page ${state.page}` + (passage ? `, from ${passage.surah}:${passage.fromAyah}` : "") + `; word model ${tilawa.model.tier || tilawa.model.id}; ḥarakāt check ${state.listenHarakat ? state.harakatSet + (state.hkExtra.vowels || state.hkExtra.letters ? ` (tuned: vowels +${state.hkExtra.vowels}, letters +${state.hkExtra.letters})` : "") : "off"}`);
+      logLine(`listening started on page ${state.page}` + (passage ? `, from ${passage.surah}:${passage.fromAyah}` : "") + `; word model ${tilawa.model.tier || tilawa.model.id}; ḥarakāt check ${state.listenHarakat ? state.harakatSet + (state.hkExtra.vowels || state.hkExtra.letters ? ` (tuned: vowels +${state.hkExtra.vowels}, letters +${state.hkExtra.letters})` : "") + `, ${Math.max(0, ...Object.values(state.hkVoice || {}).map((v) => v.length))} places heard of this voice` : "off"}`);
       try { session = passage ? tilawa.startMemorization(passage, policy) : tilawa.startFreeRecitation(policy); }
       catch (err) { if (!(err instanceof RangeError)) throw err; session = tilawa.startFreeRecitation(policy); }
       startHarakat(session);
@@ -1488,7 +1492,7 @@
     hk.note = "preparing ḥarakāt check";
     hk.loading = harakatKey().then((key) => {
       if (!key) throw new Error("No Quran Lab key is set up for this site.");
-      return import("./feedback/harakat.js").then((mod) => mod.createHarakat({
+      return import("./feedback/harakat.js").then((mod) => (hk.mod = mod).createHarakat({
         key,
         onProgress: (f) => { if (f < 1) { hk.note = `downloading ḥarakāt model ${Math.round(f * 100)}%`; updateListenBar(); } },
       }));
@@ -1630,8 +1634,10 @@
     }
     hk.jobs++;
     if (hk.api) { hk.note = "checking ḥarakāt"; updateListenBar(); }
-    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, take: st.take, level: state.harakatSet, extra: state.hkExtra, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
-      hkLog(st.name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked, ${((performance.now() - st.at) / 1000).toFixed(1)} s after the stop was heard` : r && r.skipped || "not checked");
+    loadHarakat().then((api) => api && api.canJudge && api.check({ ayahs, take: st.take, level: state.harakatSet, extra: state.hkExtra, voice: state.hkVoice, madd: state.listenMadd, qalqalah: state.listenQalqalah })).then((r) => {
+      hkLog(st.name, r && r.flags ? `checked ${r.checked} places, ${r.flags.length} marked${r.fitted ? " (bar fitted to this voice)" : ""}, ${((performance.now() - st.at) / 1000).toFixed(1)} s after the stop was heard` : r && r.skipped || "not checked");
+      // What was heard of this reciter, for the careful level to fit itself to: kept on this device only.
+      if (r && r.voice && hk.mod) { state.hkVoice = hk.mod.hearVoice(state.hkVoice, r.voice); store.set("hkVoice", state.hkVoice); showTuning(); }
       if (!r || !r.flags) return;
       const perWord = new Map();
       for (const f of r.flags) { const raw = `${f.surah}:${f.ayah}:${f.word}`, key = wordAlias.get(raw) || raw; perWord.set(key, [...(perWord.get(key) || []), f]); }
