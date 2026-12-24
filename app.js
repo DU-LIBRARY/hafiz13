@@ -1314,6 +1314,8 @@
     listen.tilawa = null;
     return Promise.resolve(old && old.dispose()).catch(() => {}).then(() => import("./vendor/tilawa.js")).then((mod) => mod.createTilawa({
       tier,
+      // The engine's files are served with the app: tilawa.dev removes old models when a new one is released.
+      assetBase: new URL("engine/", document.baseURI).href,
       telemetry: false,     // no usage counts are sent: nothing leaves the device
       onProgress: (p) => {
         if (!listen.busy) return;
@@ -1459,6 +1461,7 @@
     take: null,                 // the stretch being heard now by Quran Lab's model
     jobs: 0, note: "",
     live: false,
+    unplaced: false,            // a stop came before the follower had found the place, so that stretch was not checked
   };
   // This much silence after recitation is a stop: Quran Lab's model hears it, not the loudness of the
   // room, so a breath or background noise does not hide it.
@@ -1476,7 +1479,7 @@
   const hkLog = (...a) => logLine("ḥarakāt: " + a.join(" "));
   function resetHarakat() {
     if (hk.take) hk.take.cancel();
-    hk.buf = []; hk.words = []; hk.taken = 0; hk.take = null; hk.note = ""; hk.live = false;
+    hk.buf = []; hk.words = []; hk.taken = 0; hk.take = null; hk.note = ""; hk.live = false; hk.unplaced = false;
   }
   function harakatKey() {
     // The web key is public by design and works only from this site's address. A local copy of the
@@ -1530,12 +1533,12 @@
   }
 
   /** Begin hearing a stretch, from time `from` (ms on the session clock; the audio since then is kept). */
-  function beginTake(from, partial) {
+  function beginTake(from, partial, after = -1) {
     if (!hk.api || !hk.live) return;
     let take;
     try { take = hk.api.openTake({ stopMs: STOP_MS, onEnd: (reason) => endTake(take, reason) }); }
     catch (err) { console.error(err); hkLog("could not begin a stretch:", err && (err.code || err.message)); return; }
-    take.partial = !!partial; take.start = -1;
+    take.partial = !!partial; take.start = -1; take.after = after;
     for (const c of hk.buf) {
       const end = c.t + c.pcm.length / 16;
       if (end <= from) continue;
@@ -1555,13 +1558,17 @@
     const heard = take.speechStart >= 0, stopped = take.speechEnd >= 0 ? take.start + take.speechEnd : take.start + take.pushed / 16;
     // The follower gives each word the time its sound began: this stretch is the words that began before the stop.
     const said = [];
+    // On a slow device the follower can report a word after the stop that followed it. Its sound was in the
+    // stretch before this one, so it is not expected in this one.
+    while (hk.taken < hk.words.length && hk.words[hk.taken].t <= take.after) { hk.taken++; take.late = true; }
     if (heard) while (hk.taken < hk.words.length && hk.words[hk.taken].t <= stopped + 120) said.push(hk.words[hk.taken++]);
     // When listening ends, the follower can point at the first word of the next ayah without it being said.
     const tail = said[said.length - 1];
     if (said.length > 1 && tail.t > stopped - 100 && tail.k.endsWith(":1")) { said.pop(); hk.taken--; }
+    if (heard && !said.length && !hk.words.length) hk.unplaced = true;
     const st = judgeable(take, said, heard, stopped);
     // The next stretch begins in the middle of the pause. Only one take can be open: finish this one first.
-    const next = () => { if (hk.live && reason !== "stopped") beginTake(stopped + STOP_MS / 2); };
+    const next = () => { if (hk.live && reason !== "stopped") beginTake(stopped + STOP_MS / 2, false, heard ? stopped + 120 : take.after); };
     if (!st) { take.cancel().then(next, next); return; }
     take.finish().then(() => { next(); checkStretch(st); }, (err) => { console.error(err); hkLog(st.name, "not checked:", err && (err.code || err.message)); next(); });
   }
@@ -1574,7 +1581,7 @@
     const skip = (why) => { hkLog(name, "left unchecked:", why); return null; };
     if (take.partial) return skip("the ḥarakāt model finished loading partway through it");
     // The words must run forward with none unaccounted for, and the first must be the first sound heard.
-    if (first.t - (take.start + take.speechStart) > 2500) return skip("its first words were not followed");
+    if (first.t - (take.start + take.speechStart) > (take.late || first.late ? 700 : 2500)) return skip("its first words were not followed");
     const keys = [first.k];
     for (let k = first.k, n = 0; k !== last.k; n++) {
       k = nextKey(k);
@@ -1601,8 +1608,10 @@
     if (last && last.k === k) return;
     // The first words of a recitation are heard before the follower has found the place: it then says
     // where the run it heard began, and that is where this stretch begins.
-    if (!hk.words.length && runStart && runStart !== k) hk.words.push({ k: runStart, run: true, t: hk.take && hk.take.speechStart >= 0 ? hk.take.start + hk.take.speechStart : 0 });
-    hk.words.push({ k, t });
+    // If the reciter had already stopped once by then, the run began in a stretch that is gone: begin with this word.
+    const late = !hk.words.length && hk.unplaced;
+    if (!late && !hk.words.length && runStart && runStart !== k) hk.words.push({ k: runStart, run: true, t: hk.take && hk.take.speechStart >= 0 ? hk.take.start + hk.take.speechStart : 0 });
+    hk.words.push({ k, t, late });
     if (hk.words.length > 4000) { hk.words.splice(0, 2000); hk.taken = Math.max(0, hk.taken - 2000); }
   }
 

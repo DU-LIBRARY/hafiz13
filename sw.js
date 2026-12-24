@@ -1,9 +1,11 @@
 // Offline support: everything the reader needs is cached on first visit.
-const CACHE = "hafiz13-v31";
-// The listening engine's WebAssembly runtime, loaded from tilawa.dev the first time someone listens.
+const CACHE = "hafiz13-v32";
+// The listening engine's WebAssembly runtime, loaded from engine/ the first time someone listens.
 // Its files never change at a given address, so they are kept across app updates.
 const RUNTIME = "tilawa-runtime";
-const isRuntime = (url) => url.hostname === "tilawa.dev" && url.pathname.includes("/runtime/");
+const ENGINE = new URL("engine/", self.registration.scope).href;
+// Until v31 the same runtime files came from tilawa.dev: a copy kept from there saves downloading them again.
+const OLD_ENGINE = "https://tilawa.dev/v3/";
 const ASSETS = [
   "./", "index.html", "app.css", "app.js", "mushaf.json", "manifest.webmanifest",
   "fonts/indopak.woff2", "fonts/surah-names.woff",
@@ -52,13 +54,17 @@ self.addEventListener("fetch", (e) => {
     }).catch(() => c.match(e.request.url).then((hit) => hit || Response.error()))));
     return;
   }
-  if (url.origin !== location.origin) {
-    // Other sites are left to the browser, except the listening runtime, kept so listening works offline.
-    if (!isRuntime(url)) return;
-    e.respondWith(caches.open(RUNTIME).then((c) => c.match(e.request.url).then((hit) => hit || fetch(e.request).then((res) => {
-      if (res.ok) c.put(e.request.url, res.clone());
-      return res;
-    }))));
+  if (url.origin !== location.origin) return;   // other sites are left to the browser
+  if (url.href.startsWith(ENGINE)) {
+    // The engine keeps its own models and reference; only its runtime is kept here, so listening works offline.
+    if (!path.includes("/runtime/")) return;
+    const old = OLD_ENGINE + url.href.slice(ENGINE.length);
+    e.respondWith(caches.open(RUNTIME).then((c) => c.match(url.href)
+      .then((hit) => hit || c.match(old))
+      .then((hit) => hit || fetch(e.request).then((res) => {
+        if (res.ok) c.put(url.href, res.clone());
+        return res;
+      }))));
     return;
   }
   const isShell = e.request.mode === "navigate" || /\.(js|css|html|webmanifest)$/.test(path) || path.endsWith("/");
