@@ -19,7 +19,7 @@ A clean 13-line IndoPak Quran reader (Taj Company layout, 847 pages) for iPhone,
 
 ## Listening
 
-Listening uses [Tilawa](https://tilawa.dev) (MIT), which runs entirely on the device: the voice is never uploaded, and Tilawa's optional usage counts are switched off. The first time, the app downloads the listening model from tilawa.dev (about 35 MB on a phone or tablet, 80 MB on a computer) and keeps it, so after that listening works offline too. Nothing is downloaded until someone taps the microphone button.
+Listening uses [Tilawa](https://tilawa.dev) (MIT), which runs entirely on the device: the voice is never uploaded, and Tilawa's optional usage counts are switched off. The first time, the app downloads the listening model from its own `engine/` folder (about 35 MB on a phone or tablet, 80 MB on a computer) and keeps it, so after that listening works offline too. Nothing is downloaded until someone taps the microphone button.
 
 Tilawa is for words: a wrong, missed, extra or skipped word. It does not judge ḥarakāt reliably, and not at all at the end of a word (رَبِّ read as رَبُّ); the ḥarakāt check below does that. The small model that phones and tablets use also misses some short wrong words that the larger one catches.
 
@@ -27,7 +27,7 @@ Listening starts from the ayah at the top of the open page, which lets it follow
 
 It is for Ḥafṣ at a steady pace; very fast recitation and children's voices are not supported yet. It can miss a mistake and it can mark a correct word, so it helps with practice and does not replace a teacher. It has been tested here in Chrome on a computer with recorded recitation; Tilawa's own notes say Safari on iPhone and iPad has not yet been tested on a device.
 
-Words are numbered the way Tilawa counts them. `vendor/tilawa.js` is Tilawa bundled with onnxruntime-web; `tools/build_tilawa.sh` rebuilds it for a newer version.
+Words are numbered the way Tilawa counts them. `vendor/tilawa.js` is Tilawa bundled with onnxruntime-web; `tools/build_tilawa.sh` rebuilds it for a newer version. `engine/` holds the files it downloads (models, reference and WebAssembly runtime, all MIT apart from the credits in `vendor/LICENSES.md`), because tilawa.dev removed the 2.x files when it released 3.0. They must match the bundled version: `cd engine && sha256sum -c SHA256SUMS` checks them against the copies this version was tested with.
 
 ## Ḥarakāt check
 

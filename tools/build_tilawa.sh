@@ -4,7 +4,8 @@
 # The app itself has no build step; run this only to move to a newer Tilawa.
 #
 # onnxruntime-web's version must be one that tilawa.dev hosts the WebAssembly files for
-# (listed in https://tilawa.dev/v3/manifest.json), because they are loaded from there.
+# (listed in its manifest.json). The app loads the models, the reference and the WebAssembly files from
+# engine/, not from tilawa.dev, so a newer Tilawa also needs its own files put there (see README.md).
 set -e
 TILAWA=2.5.1
 ORT=1.30.0
